@@ -2095,14 +2095,14 @@ func UpdateRouter(ctx context.Context, app *appTypes.App, appRouter appTypes.App
 		return err
 	}
 
-	err = rebuild.RebuildRoutesInRouter(ctx, appRouter, rebuild.RebuildRoutesOpts{
-		App: app,
-	})
-	if err != nil {
-		return err
+	// skip rebuild routes task if app has no units available, like AddRouter
+	if !available(ctx, app) {
+		return nil
 	}
 
-	return nil
+	return rebuild.RebuildRoutesInRouter(ctx, appRouter, rebuild.RebuildRoutesOpts{
+		App: app,
+	})
 }
 
 func RemoveRouter(ctx context.Context, app *appTypes.App, name string) error {
