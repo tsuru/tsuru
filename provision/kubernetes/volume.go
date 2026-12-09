@@ -42,11 +42,14 @@ const (
 
 var allowedNonPersistentVolumes = set.FromValues(pluginEmptyDir, pluginEphemeral, pluginImage)
 
+// Never is intentionally not allowed: it would require some component
+// actively pre-pulling images on the cluster nodes.
 var allowedImagePullPolicies = set.FromValues(
 	string(apiv1.PullAlways),
 	string(apiv1.PullIfNotPresent),
-	string(apiv1.PullNever),
 )
+
+const defaultImageVolumePullPolicy = apiv1.PullIfNotPresent
 
 func (opts *volumeOptions) isPersistent() bool {
 	return !allowedNonPersistentVolumes.Includes(opts.Plugin)
@@ -239,8 +242,11 @@ func validateImageVolume(v *volumeTypes.Volume, opts *volumeOptions) (*volumeOpt
 	if opts.Reference == "" {
 		return nil, errors.New("reference is mandatory for image volumes either in plan or as volume opts")
 	}
-	if opts.PullPolicy != "" && !allowedImagePullPolicies.Includes(opts.PullPolicy) {
-		return nil, errors.Errorf("invalid pull-policy %q for image volume, valid values are: Always, IfNotPresent, Never", opts.PullPolicy)
+	if opts.PullPolicy == "" {
+		opts.PullPolicy = string(defaultImageVolumePullPolicy)
+	}
+	if !allowedImagePullPolicies.Includes(opts.PullPolicy) {
+		return nil, errors.Errorf("invalid pull-policy %q for image volume, valid values are: Always, IfNotPresent", opts.PullPolicy)
 	}
 	return opts, nil
 }

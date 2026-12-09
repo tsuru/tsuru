@@ -452,10 +452,10 @@ func (s *S) TestValidateVolumeImage(_ *check.C) {
 		errString string
 	}{
 		{
-			name:     "reference in volume opts",
+			name:     "reference in volume opts, default pull policy",
 			planOpts: map[string]any{"plugin": "image"},
 			volOpts:  map[string]string{"reference": "myimg:v1"},
-			expected: &volumeOptions{Plugin: "image", Reference: "myimg:v1"},
+			expected: &volumeOptions{Plugin: "image", Reference: "myimg:v1", PullPolicy: "IfNotPresent"},
 		},
 		{
 			name:     "reference and pull policy in plan",
@@ -465,8 +465,8 @@ func (s *S) TestValidateVolumeImage(_ *check.C) {
 		{
 			name:     "volume opts override plan",
 			planOpts: map[string]any{"plugin": "image", "reference": "myimg:v1", "pull-policy": "Always"},
-			volOpts:  map[string]string{"reference": "myimg:v2", "pullPolicy": "Never"},
-			expected: &volumeOptions{Plugin: "image", Reference: "myimg:v2", PullPolicy: "Never"},
+			volOpts:  map[string]string{"reference": "myimg:v2", "pullPolicy": "IfNotPresent"},
+			expected: &volumeOptions{Plugin: "image", Reference: "myimg:v2", PullPolicy: "IfNotPresent"},
 		},
 		{
 			name:      "missing reference",
@@ -474,10 +474,21 @@ func (s *S) TestValidateVolumeImage(_ *check.C) {
 			errString: "reference is mandatory for image volumes either in plan or as volume opts",
 		},
 		{
+			name:      "never pull policy is not allowed",
+			planOpts:  map[string]any{"plugin": "image"},
+			volOpts:   map[string]string{"reference": "myimg:v1", "pull-policy": "Never"},
+			errString: `invalid pull-policy "Never" for image volume, valid values are: Always, IfNotPresent`,
+		},
+		{
+			name:      "never pull policy in plan is not allowed",
+			planOpts:  map[string]any{"plugin": "image", "reference": "myimg:v1", "pull-policy": "Never"},
+			errString: `invalid pull-policy "Never" for image volume, valid values are: Always, IfNotPresent`,
+		},
+		{
 			name:      "invalid pull policy",
 			planOpts:  map[string]any{"plugin": "image"},
 			volOpts:   map[string]string{"reference": "myimg:v1", "pull-policy": "Sometimes"},
-			errString: `invalid pull-policy "Sometimes" for image volume, valid values are: Always, IfNotPresent, Never`,
+			errString: `invalid pull-policy "Sometimes" for image volume, valid values are: Always, IfNotPresent`,
 		},
 	}
 	for _, tt := range tests {
