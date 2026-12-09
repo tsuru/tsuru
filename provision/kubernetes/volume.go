@@ -28,9 +28,25 @@ type volumeOptions struct {
 	StorageClass string `json:"storage-class"`
 	Capacity     resource.Quantity
 	AccessModes  string `json:"access-modes"`
+	Reference    string `json:"reference"`
+	PullPolicy   string `json:"pull-policy"`
 }
 
-var allowedNonPersistentVolumes = set.FromValues("emptyDir", "ephemeral")
+const (
+	pluginEmptyDir  = "emptyDir"
+	pluginEphemeral = "ephemeral"
+	// pluginImage mounts an OCI image (or artifact) as a read-only volume,
+	// requires kubernetes >= 1.36 (ImageVolume feature GA).
+	pluginImage = "image"
+)
+
+var allowedNonPersistentVolumes = set.FromValues(pluginEmptyDir, pluginEphemeral, pluginImage)
+
+var allowedImagePullPolicies = set.FromValues(
+	string(apiv1.PullAlways),
+	string(apiv1.PullIfNotPresent),
+	string(apiv1.PullNever),
+)
 
 func (opts *volumeOptions) isPersistent() bool {
 	return !allowedNonPersistentVolumes.Includes(opts.Plugin)
@@ -45,6 +61,10 @@ func createVolumesForApp(ctx context.Context, client *ClusterClient, app *appTyp
 	var kubeMounts []apiv1.VolumeMount
 	for i := range volumes {
 		opts, err := validateVolume(&volumes[i])
+		if err != nil {
+			return nil, nil, err
+		}
+		err = checkVolumePluginEnabled(client, app.Pool, &volumes[i], opts)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -72,12 +92,17 @@ func bindsForVolume(ctx context.Context, v *volumeTypes.Volume, opts *volumeOpti
 	}
 	allReadOnly := true
 	for _, b := range binds {
+		readOnly := b.ReadOnly
+		if opts.Plugin == pluginImage {
+			// image volumes are always mounted read-only by the kubelet
+			readOnly = true
+		}
 		kubeMounts = append(kubeMounts, apiv1.VolumeMount{
 			Name:      volumeName(v.Name),
 			MountPath: b.ID.MountPoint,
-			ReadOnly:  b.ReadOnly,
+			ReadOnly:  readOnly,
 		})
-		if !b.ReadOnly {
+		if !readOnly {
 			allReadOnly = false
 		}
 	}
@@ -102,7 +127,14 @@ func bindsForVolume(ctx context.Context, v *volumeTypes.Volume, opts *volumeOpti
 
 func nonPersistentVolume(v *volumeTypes.Volume, opts *volumeOptions) (apiv1.VolumeSource, error) {
 	var volumeSrc apiv1.VolumeSource
-	if opts.Plugin == "ephemeral" {
+	if opts.Plugin == pluginImage {
+		volumeSrc = apiv1.VolumeSource{
+			Image: &apiv1.ImageVolumeSource{
+				Reference:  opts.Reference,
+				PullPolicy: apiv1.PullPolicy(opts.PullPolicy),
+			},
+		}
+	} else if opts.Plugin == pluginEphemeral {
 		labelSet := provision.VolumeLabels(provision.VolumeLabelsOpts{
 			Name:   v.Name,
 			Prefix: tsuruLabelPrefix,
@@ -162,8 +194,11 @@ func validateVolume(v *volumeTypes.Volume) (*volumeOptions, error) {
 	if opts.Plugin == "" && opts.StorageClass == "" {
 		return nil, errors.New("both volume plan plugin and storage-class are empty")
 	}
-	if !opts.isPersistent() && opts.Plugin == "emptyDir" {
+	if opts.Plugin == pluginEmptyDir {
 		return &opts, nil
+	}
+	if opts.Plugin == pluginImage {
+		return validateImageVolume(v, &opts)
 	}
 	if capRaw, ok := v.Opts["capacity"]; ok {
 		opts.Capacity, err = resource.ParseQuantity(capRaw)
@@ -181,6 +216,33 @@ func validateVolume(v *volumeTypes.Volume) (*volumeOptions, error) {
 		return nil, errors.New("access-modes is mandatory either in plan or as volume opts")
 	}
 	return &opts, nil
+}
+
+func checkVolumePluginEnabled(client *ClusterClient, pool string, v *volumeTypes.Volume, opts *volumeOptions) error {
+	if opts.Plugin == pluginImage && !client.imageVolumesEnabled(pool) {
+		return errors.Errorf("volume %q uses the %q plugin, which is not enabled on cluster %q for pool %q (cluster custom data %q)", v.Name, pluginImage, client.Name, pool, enableImageVolumesKey)
+	}
+	return nil
+}
+
+func validateImageVolume(v *volumeTypes.Volume, opts *volumeOptions) (*volumeOptions, error) {
+	if ref, ok := v.Opts["reference"]; ok {
+		opts.Reference = ref
+	}
+	if pullPolicy, ok := v.Opts["pull-policy"]; ok {
+		opts.PullPolicy = pullPolicy
+	}
+	if pullPolicy, ok := v.Opts["pullPolicy"]; ok {
+		opts.PullPolicy = pullPolicy
+	}
+	opts.Reference = strings.TrimSpace(opts.Reference)
+	if opts.Reference == "" {
+		return nil, errors.New("reference is mandatory for image volumes either in plan or as volume opts")
+	}
+	if opts.PullPolicy != "" && !allowedImagePullPolicies.Includes(opts.PullPolicy) {
+		return nil, errors.Errorf("invalid pull-policy %q for image volume, valid values are: Always, IfNotPresent, Never", opts.PullPolicy)
+	}
+	return opts, nil
 }
 
 func pvcForVolume(ctx context.Context, client *ClusterClient, name string) ([]apiv1.PersistentVolumeClaim, error) {

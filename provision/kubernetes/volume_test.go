@@ -327,6 +327,174 @@ func (s *S) TestCreateVolumesForAppPluginNonPersistentEphemeral(_ *check.C) {
 	require.EqualValues(s.t, expectedMount, mounts)
 }
 
+func (s *S) TestCreateVolumesForAppPluginNonPersistentImage(_ *check.C) {
+	config.Set("volume-plans:p1:kubernetes:plugin", "image")
+	defer config.Unset("volume-plans")
+	s.clusterClient.CustomData["test-default:enable-image-volumes"] = "true"
+	a := provisiontest.NewFakeApp("myapp", "python", 0)
+	err := s.p.Provision(context.TODO(), a)
+	require.NoError(s.t, err)
+	v := volumeTypes.Volume{
+		Name: "v1",
+		Opts: map[string]string{
+			"reference":   "registry.example.com/my-models:v1",
+			"pull-policy": "IfNotPresent",
+		},
+		Plan:      volumeTypes.VolumePlan{Name: "p1"},
+		Pool:      "test-default",
+		TeamOwner: "admin",
+	}
+	err = servicemanager.Volume.Create(context.TODO(), &v)
+	require.NoError(s.t, err)
+	err = servicemanager.Volume.BindApp(context.TODO(), &volumeTypes.BindOpts{
+		Volume:     &v,
+		AppName:    a.Name,
+		MountPoint: "/mnt",
+		ReadOnly:   false,
+	})
+	require.NoError(s.t, err)
+	err = servicemanager.Volume.BindApp(context.TODO(), &volumeTypes.BindOpts{
+		Volume:     &v,
+		AppName:    a.Name,
+		MountPoint: "/mnt2",
+		ReadOnly:   true,
+	})
+	require.NoError(s.t, err)
+	volumes, mounts, err := createVolumesForApp(context.TODO(), s.clusterClient, a)
+	require.NoError(s.t, err)
+	expectedVolume := []apiv1.Volume{{
+		Name: volumeName(v.Name),
+		VolumeSource: apiv1.VolumeSource{
+			Image: &apiv1.ImageVolumeSource{
+				Reference:  "registry.example.com/my-models:v1",
+				PullPolicy: apiv1.PullIfNotPresent,
+			},
+		},
+	}}
+	expectedMount := []apiv1.VolumeMount{
+		{
+			Name:      volumeName(v.Name),
+			MountPath: "/mnt",
+			ReadOnly:  true,
+		},
+		{
+			Name:      volumeName(v.Name),
+			MountPath: "/mnt2",
+			ReadOnly:  true,
+		},
+	}
+	require.EqualValues(s.t, expectedVolume, volumes)
+	require.EqualValues(s.t, expectedMount, mounts)
+	_, err = s.client.CoreV1().PersistentVolumes().Get(context.TODO(), volumeName(v.Name), metav1.GetOptions{})
+	require.True(s.t, k8sErrors.IsNotFound(err))
+	ns, err := s.client.AppNamespace(context.TODO(), a)
+	require.NoError(s.t, err)
+	_, err = s.client.CoreV1().PersistentVolumeClaims(ns).Get(context.TODO(), volumeClaimName(v.Name), metav1.GetOptions{})
+	require.True(s.t, k8sErrors.IsNotFound(err))
+}
+
+func (s *S) TestCreateVolumeImageNotEnabledOnCluster(_ *check.C) {
+	config.Set("volume-plans:p1:kubernetes:plugin", "image")
+	defer config.Unset("volume-plans")
+	v := volumeTypes.Volume{
+		Name:      "v1",
+		Opts:      map[string]string{"reference": "registry.example.com/my-models:v1"},
+		Plan:      volumeTypes.VolumePlan{Name: "p1"},
+		Pool:      "test-default",
+		TeamOwner: "admin",
+	}
+	err := servicemanager.Volume.Create(context.TODO(), &v)
+	require.ErrorContains(s.t, err, `volume "v1" uses the "image" plugin, which is not enabled on cluster "c1" for pool "test-default" (cluster custom data "enable-image-volumes")`)
+
+	s.clusterClient.CustomData["otherpool:enable-image-volumes"] = "true"
+	err = servicemanager.Volume.Create(context.TODO(), &v)
+	require.ErrorContains(s.t, err, "is not enabled on cluster")
+
+	s.clusterClient.CustomData["enable-image-volumes"] = "true"
+	err = servicemanager.Volume.Create(context.TODO(), &v)
+	require.NoError(s.t, err)
+}
+
+func (s *S) TestCreateVolumesForAppImageDisabledAfterBind(_ *check.C) {
+	config.Set("volume-plans:p1:kubernetes:plugin", "image")
+	defer config.Unset("volume-plans")
+	s.clusterClient.CustomData["test-default:enable-image-volumes"] = "true"
+	a := provisiontest.NewFakeApp("myapp", "python", 0)
+	err := s.p.Provision(context.TODO(), a)
+	require.NoError(s.t, err)
+	v := volumeTypes.Volume{
+		Name:      "v1",
+		Opts:      map[string]string{"reference": "registry.example.com/my-models:v1"},
+		Plan:      volumeTypes.VolumePlan{Name: "p1"},
+		Pool:      "test-default",
+		TeamOwner: "admin",
+	}
+	err = servicemanager.Volume.Create(context.TODO(), &v)
+	require.NoError(s.t, err)
+	err = servicemanager.Volume.BindApp(context.TODO(), &volumeTypes.BindOpts{
+		Volume:     &v,
+		AppName:    a.Name,
+		MountPoint: "/mnt",
+		ReadOnly:   true,
+	})
+	require.NoError(s.t, err)
+	s.clusterClient.CustomData["test-default:enable-image-volumes"] = "false"
+	_, _, err = createVolumesForApp(context.TODO(), s.clusterClient, a)
+	require.ErrorContains(s.t, err, "is not enabled on cluster")
+}
+
+func (s *S) TestValidateVolumeImage(_ *check.C) {
+	tests := []struct {
+		name      string
+		planOpts  map[string]any
+		volOpts   map[string]string
+		expected  *volumeOptions
+		errString string
+	}{
+		{
+			name:     "reference in volume opts",
+			planOpts: map[string]any{"plugin": "image"},
+			volOpts:  map[string]string{"reference": "myimg:v1"},
+			expected: &volumeOptions{Plugin: "image", Reference: "myimg:v1"},
+		},
+		{
+			name:     "reference and pull policy in plan",
+			planOpts: map[string]any{"plugin": "image", "reference": "myimg:v1", "pull-policy": "Always"},
+			expected: &volumeOptions{Plugin: "image", Reference: "myimg:v1", PullPolicy: "Always"},
+		},
+		{
+			name:     "volume opts override plan",
+			planOpts: map[string]any{"plugin": "image", "reference": "myimg:v1", "pull-policy": "Always"},
+			volOpts:  map[string]string{"reference": "myimg:v2", "pullPolicy": "Never"},
+			expected: &volumeOptions{Plugin: "image", Reference: "myimg:v2", PullPolicy: "Never"},
+		},
+		{
+			name:      "missing reference",
+			planOpts:  map[string]any{"plugin": "image"},
+			errString: "reference is mandatory for image volumes either in plan or as volume opts",
+		},
+		{
+			name:      "invalid pull policy",
+			planOpts:  map[string]any{"plugin": "image"},
+			volOpts:   map[string]string{"reference": "myimg:v1", "pull-policy": "Sometimes"},
+			errString: `invalid pull-policy "Sometimes" for image volume, valid values are: Always, IfNotPresent, Never`,
+		},
+	}
+	for _, tt := range tests {
+		opts, err := validateVolume(&volumeTypes.Volume{
+			Name: "v1",
+			Plan: volumeTypes.VolumePlan{Name: "p1", Opts: tt.planOpts},
+			Opts: tt.volOpts,
+		})
+		if tt.errString != "" {
+			require.EqualError(s.t, err, tt.errString, tt.name)
+			continue
+		}
+		require.NoError(s.t, err, tt.name)
+		require.Equal(s.t, tt.expected, opts, tt.name)
+	}
+}
+
 func (s *S) TestCreateVolumesForAppStorageClass(_ *check.C) {
 	config.Set("volume-plans:p1:kubernetes:storage-class", "my-class")
 	config.Set("volume-plans:p1:kubernetes:capacity", "20Gi")
