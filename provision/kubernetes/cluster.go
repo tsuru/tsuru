@@ -84,6 +84,7 @@ const (
 	jobEventCreationKey           = "job-event-creation"
 	topologySpreadConstraintsKey  = "topology-spread-constraints"
 	debugContainerImage           = "debug-container-image"
+	enableImageVolumesKey         = "enable-image-volumes"
 
 	dialTimeout  = 30 * time.Second
 	tcpKeepAlive = 30 * time.Second
@@ -120,6 +121,7 @@ var (
 		jobEventCreationKey:           "Enable k8s event data tracking cross-referencing with Jobs and send them to tsuru database",
 		topologySpreadConstraintsKey:  "Enable topology spread constraints for apps",
 		debugContainerImage:           "Image used to create debug containers (Ephemeral Containers)",
+		enableImageVolumesKey:         "Allow volumes using the `image` plugin (OCI image mounted as a read-only volume). Requires ImageVolume support on the API server, kubelets and container runtime (Kubernetes >= 1.36, containerd >= 2.1 or CRI-O >= 1.31). This config may be prefixed with `<pool-name>:`. Defaults to false.",
 	}
 )
 
@@ -592,6 +594,15 @@ func (c *ClusterClient) disablePDB(pool string) bool {
 	}
 	d, _ := strconv.ParseBool(disablePDB)
 	return d
+}
+
+func (c *ClusterClient) imageVolumesEnabled(pool string) bool {
+	enabled := c.configForContext(pool, enableImageVolumesKey)
+	if enabled == "" {
+		return false
+	}
+	e, _ := strconv.ParseBool(enabled)
+	return e
 }
 
 func (c *ClusterClient) dockerConfigJSON() string {
