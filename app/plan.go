@@ -7,13 +7,13 @@ package app
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/pkg/errors"
 	tsuruErrors "github.com/tsuru/tsuru/errors"
 	"github.com/tsuru/tsuru/storage"
 	appTypes "github.com/tsuru/tsuru/types/app"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 )
 
 var defaultPlans = []appTypes.Plan{
@@ -172,7 +172,6 @@ func (s *planService) Create(ctx context.Context, plan appTypes.Plan) error {
 	}
 	return s.storage.Insert(ctx, plan)
 }
-
 
 // validateExtendedResources mirrors the Kubernetes rules for extended resource
 // names: a domain-prefixed qualified name outside the kubernetes.io namespace.

@@ -24,7 +24,7 @@ type planOnMongoDB struct {
 	CPUMilli          int
 	CPUBurst          *app.CPUBurst
 	RuntimeClassName  string
-	ExtendedResources []app.PlanExtendedResource `bson:",omitempty"`
+	ExtendedResources []app.PlanExtendedResource `bson:"extendedResources,omitempty"`
 	Default           bool
 	Override          *app.PlanOverride `bson:"-"`
 }

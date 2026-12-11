@@ -2398,6 +2398,52 @@ func (s *S) TestServiceManagerDeployServiceWithGPUPlan(c *check.C) {
 	require.Equal(s.t, "1", gpuRequests.String())
 }
 
+func (s *S) TestServiceManagerDeployServiceWithGPUPlanOnProcess(c *check.C) {
+	waitDep := s.mock.DeploymentReactions(c)
+	defer waitDep()
+	findPlan := s.mockService.Plan.OnFindByName
+	s.mockService.Plan.OnFindByName = func(name string) (*appTypes.Plan, error) {
+		if name == "gpu" {
+			return &appTypes.Plan{
+				Name:              "gpu",
+				ExtendedResources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 1}},
+			}, nil
+		}
+		return findPlan(name)
+	}
+	m := serviceManager{client: s.clusterClient}
+	a := &appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := app.CreateApp(context.TODO(), a, s.user)
+	require.NoError(s.t, err)
+	a.Processes = []appTypes.Process{{Name: "worker", Plan: "gpu"}}
+	version := newCommittedVersion(c, a, map[string][]string{"web": {"cm1"}, "worker": {"cm2"}})
+	err = servicecommon.RunServicePipeline(context.TODO(), &m, 0, provision.DeployArgs{
+		App:     a,
+		Version: version,
+	}, servicecommon.ProcessSpec{
+		"web":    servicecommon.ProcessState{Start: true},
+		"worker": servicecommon.ProcessState{Start: true},
+	})
+	require.NoError(s.t, err)
+	waitDep()
+	ns, err := s.client.AppNamespace(context.TODO(), a)
+	require.NoError(s.t, err)
+
+	worker, err := s.client.Clientset.AppsV1().Deployments(ns).Get(context.TODO(), "myapp-worker", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	resources := worker.Spec.Template.Spec.Containers[0].Resources
+	gpuLimits := resources.Limits["nvidia.com/gpu"]
+	require.Equal(s.t, "1", gpuLimits.String())
+	gpuRequests := resources.Requests["nvidia.com/gpu"]
+	require.Equal(s.t, "1", gpuRequests.String())
+
+	web, err := s.client.Clientset.AppsV1().Deployments(ns).Get(context.TODO(), "myapp-web", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	resources = web.Spec.Template.Spec.Containers[0].Resources
+	require.NotContains(s.t, resources.Limits, apiv1.ResourceName("nvidia.com/gpu"))
+	require.NotContains(s.t, resources.Requests, apiv1.ResourceName("nvidia.com/gpu"))
+}
+
 func (s *S) TestServiceManagerDeployServiceWithClusterWideOvercommitFactor(c *check.C) {
 	waitDep := s.mock.DeploymentReactions(c)
 	defer waitDep()

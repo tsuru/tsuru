@@ -14,7 +14,7 @@ type Plan struct {
 	RuntimeClassName string    `json:"runtimeClassName,omitempty"`
 	// ExtendedResources are Kubernetes extended resources (e.g. nvidia.com/gpu)
 	// requested by each unit. Requests and limits are always equal.
-	ExtendedResources []PlanExtendedResource `json:"extendedResources,omitempty" bson:"extendedresources,omitempty"`
+	ExtendedResources []PlanExtendedResource `json:"extendedResources,omitempty" bson:"extendedResources,omitempty"`
 	Default           bool                   `json:"default,omitempty"`
 	Override          *PlanOverride          `json:"override,omitempty"`
 }

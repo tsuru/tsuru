@@ -113,6 +113,7 @@ func TestGetResourceRequirements(t *testing.T) {
 func TestGetResourceRequirementsWithExtendedResources(t *testing.T) {
 	clusterClient := &ClusterClient{Cluster: &provTypes.Cluster{}}
 	requirements, err := resourceRequirements(&appTypes.Plan{
+		Name:              "gpu-2",
 		Memory:            10 * 1024,
 		CPUMilli:          1000,
 		ExtendedResources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 2}},

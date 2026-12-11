@@ -6,6 +6,7 @@ package app
 
 import (
 	"context"
+	"strings"
 	"sync"
 
 	appTypes "github.com/tsuru/tsuru/types/app"
@@ -56,8 +57,12 @@ func (s *S) TestPlanAddInvalid(c *check.C) {
 
 func (s *S) TestPlanAddWithExtendedResources(c *check.C) {
 	p := appTypes.Plan{
-		Name:              "gpu",
-		ExtendedResources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 1}, {Name: "nvidia.com/mig-1g.5gb", Quantity: 2}},
+		Name: "gpu",
+		ExtendedResources: []appTypes.PlanExtendedResource{
+			{Name: "nvidia.com/gpu", Quantity: 1},
+			{Name: "nvidia.com/mig-1g.5gb", Quantity: 2},
+			{Name: "example.com/" + strings.Repeat("a", 63), Quantity: 1},
+		},
 	}
 	var inserted bool
 	ps := &planService{
@@ -85,6 +90,10 @@ func (s *S) TestPlanAddInvalidExtendedResources(c *check.C) {
 		{resources: []appTypes.PlanExtendedResource{{Name: "foo.kubernetes.io/gpu", Quantity: 1}}, field: "extendedResources[0].name"},
 		{resources: []appTypes.PlanExtendedResource{{Name: "requests.nvidia.com/gpu", Quantity: 1}}, field: "extendedResources[0].name"},
 		{resources: []appTypes.PlanExtendedResource{{Name: "Nvidia.com/gpu", Quantity: 1}}, field: "extendedResources[0].name"},
+		{resources: []appTypes.PlanExtendedResource{{Name: "/gpu", Quantity: 1}}, field: "extendedResources[0].name"},
+		{resources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu/other", Quantity: 1}}, field: "extendedResources[0].name"},
+		{resources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/" + strings.Repeat("a", 64), Quantity: 1}}, field: "extendedResources[0].name"},
+		{resources: []appTypes.PlanExtendedResource{{Name: strings.Repeat("a", 254) + "/gpu", Quantity: 1}}, field: "extendedResources[0].name"},
 		{resources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 0}}, field: "extendedResources[0].quantity"},
 		{resources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 1}, {Name: "nvidia.com/gpu", Quantity: 2}}, field: "extendedResources[1].name"},
 	}
