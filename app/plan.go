@@ -184,9 +184,8 @@ func validateExtendedResources(resources []appTypes.PlanExtendedResource) error 
 	seen := map[string]struct{}{}
 	for i, r := range resources {
 		field := fmt.Sprintf("extendedResources[%d]", i)
-		prefix, name, found := strings.Cut(r.Name, "/")
-		if !found || len(prefix) > 253 || !dnsSubdomainRegexp.MatchString(prefix) ||
-			len(name) > 63 || !qualifiedNameRegexp.MatchString(name) ||
+		prefix, _, found := strings.Cut(r.Name, "/")
+		if !found || len(content.IsLabelKey(r.Name)) > 0 ||
 			prefix == "kubernetes.io" || strings.HasSuffix(prefix, ".kubernetes.io") ||
 			strings.HasPrefix(r.Name, "requests.") {
 			return appTypes.PlanValidationError{Field: field + ".name"}
