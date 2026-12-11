@@ -1290,6 +1290,8 @@ func runIsolatedCmdPod(ctx context.Context, client *ClusterClient, opts execOpts
 	}
 
 	plan := opts.app.Plan
+	// Isolated runs are one-off commands and must not hold extended resources such as GPUs.
+	plan.ExtendedResources = nil
 	pool := opts.app.Pool
 	requirements, err := resourceRequirements(&plan, pool, client, requirementsFactors{
 		overCommit: 1,

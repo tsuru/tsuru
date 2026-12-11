@@ -93,6 +93,12 @@ func resourceRequirements(plan *appTypes.Plan, pool string, client *ClusterClien
 		resourceRequests[apiv1.ResourceEphemeralStorage] = *resource.NewQuantity(0, resource.DecimalSI)
 		resourceLimits[apiv1.ResourceEphemeralStorage] = ephemeral
 	}
+	// Extended resources cannot be overcommitted: Kubernetes requires requests == limits.
+	for _, r := range plan.ExtendedResources {
+		q := *resource.NewQuantity(r.Quantity, resource.DecimalSI)
+		resourceLimits[apiv1.ResourceName(r.Name)] = q
+		resourceRequests[apiv1.ResourceName(r.Name)] = q
+	}
 
 	return apiv1.ResourceRequirements{Limits: resourceLimits, Requests: resourceRequests}, nil
 }

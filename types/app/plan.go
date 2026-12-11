@@ -7,13 +7,21 @@ package app
 import "context"
 
 type Plan struct {
-	Name             string        `json:"name"`
-	Memory           int64         `json:"memory"`
-	CPUMilli         int           `json:"cpumilli"`
-	CPUBurst         *CPUBurst     `json:"cpuBurst,omitempty"`
-	RuntimeClassName string        `json:"runtimeClassName,omitempty"`
-	Default          bool          `json:"default,omitempty"`
-	Override         *PlanOverride `json:"override,omitempty"`
+	Name             string    `json:"name"`
+	Memory           int64     `json:"memory"`
+	CPUMilli         int       `json:"cpumilli"`
+	CPUBurst         *CPUBurst `json:"cpuBurst,omitempty"`
+	RuntimeClassName string    `json:"runtimeClassName,omitempty"`
+	// ExtendedResources are Kubernetes extended resources (e.g. nvidia.com/gpu)
+	// requested by each unit. Requests and limits are always equal.
+	ExtendedResources []PlanExtendedResource `json:"extendedResources,omitempty" bson:"extendedResources,omitempty"`
+	Default           bool                   `json:"default,omitempty"`
+	Override          *PlanOverride          `json:"override,omitempty"`
+}
+
+type PlanExtendedResource struct {
+	Name     string `json:"name"`
+	Quantity int64  `json:"quantity"`
 }
 
 type PlanOverride struct {

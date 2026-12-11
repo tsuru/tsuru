@@ -110,6 +110,24 @@ func TestGetResourceRequirements(t *testing.T) {
 	}
 }
 
+func TestGetResourceRequirementsWithExtendedResources(t *testing.T) {
+	clusterClient := &ClusterClient{Cluster: &provTypes.Cluster{}}
+	requirements, err := resourceRequirements(&appTypes.Plan{
+		Name:              "gpu-2",
+		Memory:            10 * 1024,
+		CPUMilli:          1000,
+		ExtendedResources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 2}},
+	}, "", clusterClient, requirementsFactors{overCommit: 2, poolCPUBurst: 2})
+	require.NoError(t, err)
+
+	gpuLimits := requirements.Limits["nvidia.com/gpu"]
+	require.Equal(t, "2", gpuLimits.String())
+	gpuRequests := requirements.Requests["nvidia.com/gpu"]
+	require.Equal(t, "2", gpuRequests.String())
+	cpuRequests := requirements.Requests["cpu"]
+	require.Equal(t, "500m", cpuRequests.String())
+}
+
 func TestGetCPULimits(t *testing.T) {
 	t.Run("Empty and default values", func(t *testing.T) {
 		rf := &requirementsFactors{}
