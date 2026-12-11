@@ -4356,9 +4356,13 @@ func (s *S) TestAppAvailable(c *check.C) {
 	c.Assert(err, check.IsNil)
 	version := newSuccessfulAppVersion(c, &a)
 	s.provisioner.AddUnits(context.TODO(), &a, 1, "web", version, nil)
-	c.Assert(available(context.TODO(), &a), check.Equals, true)
+	ok, err := available(context.TODO(), &a)
+	c.Assert(err, check.IsNil)
+	c.Assert(ok, check.Equals, true)
 	s.provisioner.Stop(context.TODO(), &a, "", version, nil)
-	c.Assert(available(context.TODO(), &a), check.Equals, false)
+	ok, err = available(context.TODO(), &a)
+	c.Assert(err, check.IsNil)
+	c.Assert(ok, check.Equals, false)
 }
 
 func (s *S) TestStart(c *check.C) {
@@ -5855,6 +5859,8 @@ func (s *S) TestUpdateRouter(c *check.C) {
 	app := appTypes.App{Name: "myapp", Platform: "go", TeamOwner: s.team.Name, Router: "none"}
 	err := CreateApp(context.TODO(), &app, s.user)
 	c.Assert(err, check.IsNil)
+	err = s.provisioner.AddUnits(context.TODO(), &app, 1, "web", nil, nil)
+	c.Assert(err, check.IsNil)
 	err = AddRouter(context.TODO(), &app, appTypes.AppRouter{
 		Name: "fake",
 		Opts: map[string]string{
@@ -5873,6 +5879,31 @@ func (s *S) TestUpdateRouter(c *check.C) {
 	c.Assert(routertest.FakeRouter.BackendOpts["myapp"].Opts, check.DeepEquals, map[string]any{
 		"c": "d",
 	})
+}
+
+func (s *S) TestUpdateRouterSkipRebuildIfNoUnitsDeployed(c *check.C) {
+	config.Set("routers:fake:type", "fake")
+	defer config.Unset("routers:fake:type")
+	app := appTypes.App{Name: "myapp", Platform: "go", TeamOwner: s.team.Name, Router: "none"}
+	err := CreateApp(context.TODO(), &app, s.user)
+	c.Assert(err, check.IsNil)
+	err = AddRouter(context.TODO(), &app, appTypes.AppRouter{
+		Name: "fake",
+		Opts: map[string]string{
+			"a": "b",
+		},
+	})
+	c.Assert(err, check.IsNil)
+	err = UpdateRouter(context.TODO(), &app, appTypes.AppRouter{Name: "fake", Opts: map[string]string{
+		"c": "d",
+	}})
+	c.Assert(err, check.IsNil)
+	routers := GetRouters(&app)
+	c.Assert(routers, check.DeepEquals, []appTypes.AppRouter{
+		{Name: "fake", Opts: map[string]string{"c": "d"}},
+	})
+	_, ok := routertest.FakeRouter.BackendOpts["myapp"]
+	c.Assert(ok, check.Equals, false)
 }
 
 func (s *S) TestAddRouterFeedback(c *check.C) {
