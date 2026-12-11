@@ -173,10 +173,6 @@ func (s *planService) Create(ctx context.Context, plan appTypes.Plan) error {
 	return s.storage.Insert(ctx, plan)
 }
 
-var (
-	dnsSubdomainRegexp  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
-	qualifiedNameRegexp = regexp.MustCompile(`^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$`)
-)
 
 // validateExtendedResources mirrors the Kubernetes rules for extended resource
 // names: a domain-prefixed qualified name outside the kubernetes.io namespace.
