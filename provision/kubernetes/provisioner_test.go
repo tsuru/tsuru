@@ -1804,6 +1804,38 @@ func (s *S) TestExecuteCommandIsolatedWithoutNodeSelector(c *check.C) {
 	require.True(s.t, checked)
 }
 
+func (s *S) TestExecuteCommandIsolatedDoesNotRequestExtendedResources(c *check.C) {
+	a, wait, rollback := s.mock.DefaultReactions(c)
+	defer rollback()
+	version := newSuccessfulVersion(c, a, map[string][]string{
+		"web": {"python", "myapp.py"},
+	})
+	err := s.p.AddUnits(context.TODO(), a, 1, "web", version, nil)
+	require.NoError(s.t, err)
+	wait()
+	a.Plan = appTypes.Plan{
+		ExtendedResources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 1}},
+	}
+	var checked bool
+	s.client.PrependReactor("create", "pods", func(action ktesting.Action) (bool, runtime.Object, error) {
+		pod := action.(ktesting.CreateAction).GetObject().(*apiv1.Pod)
+		require.Equal(s.t, "true", pod.Labels["tsuru.io/is-isolated-run"])
+		require.NotContains(s.t, pod.Spec.Containers[0].Resources.Limits, apiv1.ResourceName("nvidia.com/gpu"))
+		require.NotContains(s.t, pod.Spec.Containers[0].Resources.Requests, apiv1.ResourceName("nvidia.com/gpu"))
+		checked = true
+		return false, nil, nil
+	})
+	stdout, stderr := safe.NewBuffer(nil), safe.NewBuffer(nil)
+	err = s.p.ExecuteCommand(context.TODO(), provision.ExecOptions{
+		App:    a,
+		Stdout: stdout,
+		Stderr: stderr,
+		Cmds:   []string{"sh", "-l"},
+	})
+	require.NoError(s.t, err)
+	require.True(s.t, checked)
+}
+
 func (s *S) TestStartupMessage(c *check.C) {
 	msg, err := s.p.StartupMessage()
 	require.NoError(s.t, err)

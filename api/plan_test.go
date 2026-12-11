@@ -83,6 +83,41 @@ func (s *S) TestPlanAddJSON(c *check.C) {
 	c.Assert(json.NewDecoder(recorder.Body).Decode(&fill), check.IsNil)
 }
 
+func (s *S) TestPlanAddJSONWithExtendedResources(c *check.C) {
+	s.mockService.Plan.OnCreate = func(plan appTypes.Plan) error {
+		c.Assert(plan, check.DeepEquals, appTypes.Plan{
+			Name:              "gpu",
+			RuntimeClassName:  "nvidia",
+			ExtendedResources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 1}},
+		})
+		return nil
+	}
+	recorder := httptest.NewRecorder()
+	body := strings.NewReader(`{"name": "gpu", "runtimeClassName": "nvidia",
+		"extendedResources": [{"name": "nvidia.com/gpu", "quantity": 1}]}`)
+	request, err := http.NewRequest("POST", "/plans", body)
+	c.Assert(err, check.IsNil)
+	request.Header.Set("Authorization", "bearer "+s.token.GetValue())
+	request.Header.Set("Content-Type", "application/json")
+	s.testServer.ServeHTTP(recorder, request)
+	c.Assert(recorder.Code, check.Equals, http.StatusCreated)
+}
+
+func (s *S) TestPlanAddInvalidReturnsBadRequest(c *check.C) {
+	s.mockService.Plan.OnCreate = func(plan appTypes.Plan) error {
+		return appTypes.PlanValidationError{Field: "extendedResources[0].name"}
+	}
+	recorder := httptest.NewRecorder()
+	body := strings.NewReader(`{"name": "gpu", "extendedResources": [{"name": "gpu", "quantity": 1}]}`)
+	request, err := http.NewRequest("POST", "/plans", body)
+	c.Assert(err, check.IsNil)
+	request.Header.Set("Authorization", "bearer "+s.token.GetValue())
+	request.Header.Set("Content-Type", "application/json")
+	s.testServer.ServeHTTP(recorder, request)
+	c.Assert(recorder.Code, check.Equals, http.StatusBadRequest)
+	c.Assert(recorder.Body.String(), check.Equals, "invalid value for extendedResources[0].name\n")
+}
+
 func (s *S) TestPlanAddWithMegabyteAsMemoryUnit(c *check.C) {
 	s.mockService.Plan.OnCreate = func(plan appTypes.Plan) error {
 		c.Assert(plan, check.DeepEquals, appTypes.Plan{

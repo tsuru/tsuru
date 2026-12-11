@@ -6182,11 +6182,31 @@ definitions:
           maxAllowed:
             type: number
             x-go-custom-type: "float64"
+      runtimeClassName:
+        type: string
+        description: Kubernetes RuntimeClass used by units of this plan (e.g. nvidia, gvisor).
+      extendedResources:
+        type: array
+        description: Kubernetes extended resources (e.g. nvidia.com/gpu) requested by each unit. Requests and limits are equal.
+        items:
+          type: object
+          $ref: "#/definitions/PlanExtendedResource"
       default:
         type: boolean
       override:
         type: object
         $ref: "#/definitions/PlanOverride"
+  PlanExtendedResource:
+    description: Kubernetes extended resource requested by a plan.
+    type: object
+    properties:
+      name:
+        type: string
+        description: Domain-prefixed resource name, e.g. nvidia.com/gpu.
+      quantity:
+        type: integer
+        format: int64
+        minimum: 1
   PlanOverride:
     description: App plan override.
     type: object

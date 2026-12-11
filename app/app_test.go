@@ -453,8 +453,9 @@ func (s *S) TestCreateAppDefaultPlanWildCardDefaultPlan(c *check.C) {
 
 func (s *S) TestCreateAppWithExplicitPlan(c *check.C) {
 	myPlan := appTypes.Plan{
-		Name:   "myplan",
-		Memory: 4194304,
+		Name:              "myplan",
+		Memory:            4194304,
+		ExtendedResources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 1}},
 	}
 	s.mockService.Plan.OnList = func() ([]appTypes.Plan, error) {
 		return []appTypes.Plan{s.defaultPlan, myPlan}, nil

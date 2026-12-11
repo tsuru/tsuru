@@ -6,11 +6,14 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/pkg/errors"
 	tsuruErrors "github.com/tsuru/tsuru/errors"
 	"github.com/tsuru/tsuru/storage"
 	appTypes "github.com/tsuru/tsuru/types/app"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 )
 
 var defaultPlans = []appTypes.Plan{
@@ -164,7 +167,33 @@ func (s *planService) Create(ctx context.Context, plan appTypes.Plan) error {
 	if plan.Memory > 0 && plan.Memory < 4194304 {
 		return appTypes.ErrLimitOfMemory
 	}
+	if err := validateExtendedResources(plan.ExtendedResources); err != nil {
+		return err
+	}
 	return s.storage.Insert(ctx, plan)
+}
+
+// validateExtendedResources mirrors the Kubernetes rules for extended resource
+// names: a domain-prefixed qualified name outside the kubernetes.io namespace.
+func validateExtendedResources(resources []appTypes.PlanExtendedResource) error {
+	seen := map[string]struct{}{}
+	for i, r := range resources {
+		field := fmt.Sprintf("extendedResources[%d]", i)
+		prefix, _, found := strings.Cut(r.Name, "/")
+		if !found || len(content.IsLabelKey(r.Name)) > 0 ||
+			prefix == "kubernetes.io" || strings.HasSuffix(prefix, ".kubernetes.io") ||
+			strings.HasPrefix(r.Name, "requests.") {
+			return appTypes.PlanValidationError{Field: field + ".name"}
+		}
+		if _, ok := seen[r.Name]; ok {
+			return appTypes.PlanValidationError{Field: field + ".name"}
+		}
+		seen[r.Name] = struct{}{}
+		if r.Quantity <= 0 {
+			return appTypes.PlanValidationError{Field: field + ".quantity"}
+		}
+	}
+	return nil
 }
 
 // List implements List method of PlanService interface
