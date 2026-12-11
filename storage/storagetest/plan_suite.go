@@ -42,6 +42,19 @@ func (s *PlanSuite) TestInsertPlan(c *check.C) {
 	c.Assert(plan.Default, check.Equals, p.Default)
 }
 
+func (s *PlanSuite) TestInsertPlanWithExtendedResources(c *check.C) {
+	p := app.Plan{
+		Name:              "gpu",
+		RuntimeClassName:  "nvidia",
+		ExtendedResources: []app.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 2}},
+	}
+	err := s.PlanStorage.Insert(context.TODO(), p)
+	c.Assert(err, check.IsNil)
+	plan, err := s.PlanStorage.FindByName(context.TODO(), p.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(*plan, check.DeepEquals, p)
+}
+
 func (s *PlanSuite) TestInsertDuplicatePlan(c *check.C) {
 	p := app.Plan{Name: "myplan", Default: true}
 	err := s.PlanStorage.Insert(context.TODO(), p)

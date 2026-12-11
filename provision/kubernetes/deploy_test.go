@@ -2368,6 +2368,36 @@ func (s *S) TestServiceManagerDeployServiceWithoutRuntimeClassName(c *check.C) {
 	require.Nil(s.t, dep.Spec.Template.Spec.RuntimeClassName)
 }
 
+func (s *S) TestServiceManagerDeployServiceWithGPUPlan(c *check.C) {
+	waitDep := s.mock.DeploymentReactions(c)
+	defer waitDep()
+	m := serviceManager{client: s.clusterClient}
+	a := &appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := app.CreateApp(context.TODO(), a, s.user)
+	require.NoError(s.t, err)
+	a.Plan = appTypes.Plan{
+		ExtendedResources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 1}},
+	}
+	version := newCommittedVersion(c, a, map[string][]string{"p1": {"cm1"}})
+	err = servicecommon.RunServicePipeline(context.TODO(), &m, 0, provision.DeployArgs{
+		App:     a,
+		Version: version,
+	}, servicecommon.ProcessSpec{
+		"p1": servicecommon.ProcessState{Start: true},
+	})
+	require.NoError(s.t, err)
+	waitDep()
+	ns, err := s.client.AppNamespace(context.TODO(), a)
+	require.NoError(s.t, err)
+	dep, err := s.client.Clientset.AppsV1().Deployments(ns).Get(context.TODO(), "myapp-p1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	resources := dep.Spec.Template.Spec.Containers[0].Resources
+	gpuLimits := resources.Limits["nvidia.com/gpu"]
+	require.Equal(s.t, "1", gpuLimits.String())
+	gpuRequests := resources.Requests["nvidia.com/gpu"]
+	require.Equal(s.t, "1", gpuRequests.String())
+}
+
 func (s *S) TestServiceManagerDeployServiceWithClusterWideOvercommitFactor(c *check.C) {
 	waitDep := s.mock.DeploymentReactions(c)
 	defer waitDep()

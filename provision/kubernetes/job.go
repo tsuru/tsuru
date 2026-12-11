@@ -126,6 +126,11 @@ func buildJobSpec(job *jobTypes.Job, client *ClusterClient, labels, annotations 
 		imageURL = jSpec.Container.OriginalImageSrc
 	}
 
+	var runtimeClassName *string
+	if rcn := job.Plan.GetRuntimeClassName(); rcn != "" {
+		runtimeClassName = &rcn
+	}
+
 	return batchv1.JobSpec{
 		Parallelism:             jSpec.Parallelism,
 		BackoffLimit:            jSpec.BackoffLimit,
@@ -138,7 +143,8 @@ func buildJobSpec(job *jobTypes.Job, client *ClusterClient, labels, annotations 
 				Annotations: annotations,
 			},
 			Spec: apiv1.PodSpec{
-				RestartPolicy: "OnFailure",
+				RestartPolicy:    "OnFailure",
+				RuntimeClassName: runtimeClassName,
 				Containers: []apiv1.Container{
 					{
 						Name:      "job",

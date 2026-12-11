@@ -20,7 +20,7 @@ func (s *S) TestPlanAdd(c *check.C) {
 	ps := &planService{
 		storage: &appTypes.MockPlanStorage{
 			OnInsert: func(plan appTypes.Plan) error {
-				c.Assert(p, check.Equals, plan)
+				c.Assert(p, check.DeepEquals, plan)
 				return nil
 			},
 		},
@@ -51,6 +51,54 @@ func (s *S) TestPlanAddInvalid(c *check.C) {
 	for i, p := range invalidPlans {
 		err := ps.Create(context.TODO(), p)
 		c.Assert(err, check.FitsTypeOf, expectedError[i])
+	}
+}
+
+func (s *S) TestPlanAddWithExtendedResources(c *check.C) {
+	p := appTypes.Plan{
+		Name:              "gpu",
+		ExtendedResources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 1}, {Name: "nvidia.com/mig-1g.5gb", Quantity: 2}},
+	}
+	var inserted bool
+	ps := &planService{
+		storage: &appTypes.MockPlanStorage{
+			OnInsert: func(plan appTypes.Plan) error {
+				inserted = true
+				c.Assert(plan, check.DeepEquals, p)
+				return nil
+			},
+		},
+	}
+	err := ps.Create(context.TODO(), p)
+	c.Assert(err, check.IsNil)
+	c.Assert(inserted, check.Equals, true)
+}
+
+func (s *S) TestPlanAddInvalidExtendedResources(c *check.C) {
+	tests := []struct {
+		resources []appTypes.PlanExtendedResource
+		field     string
+	}{
+		{resources: []appTypes.PlanExtendedResource{{Name: "gpu", Quantity: 1}}, field: "extendedResources[0].name"},
+		{resources: []appTypes.PlanExtendedResource{{Name: "cpu", Quantity: 1}}, field: "extendedResources[0].name"},
+		{resources: []appTypes.PlanExtendedResource{{Name: "kubernetes.io/gpu", Quantity: 1}}, field: "extendedResources[0].name"},
+		{resources: []appTypes.PlanExtendedResource{{Name: "foo.kubernetes.io/gpu", Quantity: 1}}, field: "extendedResources[0].name"},
+		{resources: []appTypes.PlanExtendedResource{{Name: "requests.nvidia.com/gpu", Quantity: 1}}, field: "extendedResources[0].name"},
+		{resources: []appTypes.PlanExtendedResource{{Name: "Nvidia.com/gpu", Quantity: 1}}, field: "extendedResources[0].name"},
+		{resources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 0}}, field: "extendedResources[0].quantity"},
+		{resources: []appTypes.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 1}, {Name: "nvidia.com/gpu", Quantity: 2}}, field: "extendedResources[1].name"},
+	}
+	ps := &planService{
+		storage: &appTypes.MockPlanStorage{
+			OnInsert: func(appTypes.Plan) error {
+				c.Error("storage.Insert should not be called")
+				return nil
+			},
+		},
+	}
+	for _, tt := range tests {
+		err := ps.Create(context.TODO(), appTypes.Plan{Name: "p", ExtendedResources: tt.resources})
+		c.Assert(err, check.DeepEquals, appTypes.PlanValidationError{Field: tt.field})
 	}
 }
 

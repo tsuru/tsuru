@@ -6,6 +6,9 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"regexp"
+	"strings"
 
 	"github.com/pkg/errors"
 	tsuruErrors "github.com/tsuru/tsuru/errors"
@@ -164,7 +167,39 @@ func (s *planService) Create(ctx context.Context, plan appTypes.Plan) error {
 	if plan.Memory > 0 && plan.Memory < 4194304 {
 		return appTypes.ErrLimitOfMemory
 	}
+	if err := validateExtendedResources(plan.ExtendedResources); err != nil {
+		return err
+	}
 	return s.storage.Insert(ctx, plan)
+}
+
+var (
+	dnsSubdomainRegexp  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+	qualifiedNameRegexp = regexp.MustCompile(`^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$`)
+)
+
+// validateExtendedResources mirrors the Kubernetes rules for extended resource
+// names: a domain-prefixed qualified name outside the kubernetes.io namespace.
+func validateExtendedResources(resources []appTypes.PlanExtendedResource) error {
+	seen := map[string]struct{}{}
+	for i, r := range resources {
+		field := fmt.Sprintf("extendedResources[%d]", i)
+		prefix, name, found := strings.Cut(r.Name, "/")
+		if !found || len(prefix) > 253 || !dnsSubdomainRegexp.MatchString(prefix) ||
+			len(name) > 63 || !qualifiedNameRegexp.MatchString(name) ||
+			prefix == "kubernetes.io" || strings.HasSuffix(prefix, ".kubernetes.io") ||
+			strings.HasPrefix(r.Name, "requests.") {
+			return appTypes.PlanValidationError{Field: field + ".name"}
+		}
+		if _, ok := seen[r.Name]; ok {
+			return appTypes.PlanValidationError{Field: field + ".name"}
+		}
+		seen[r.Name] = struct{}{}
+		if r.Quantity <= 0 {
+			return appTypes.PlanValidationError{Field: field + ".quantity"}
+		}
+	}
+	return nil
 }
 
 // List implements List method of PlanService interface

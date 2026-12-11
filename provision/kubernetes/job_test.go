@@ -2064,3 +2064,26 @@ func (s *S) TestMaxJobNameLengthWithHash(c *check.C) {
 	err = s.p.DestroyJob(context.TODO(), job)
 	require.NoError(s.t, err)
 }
+
+func (s *S) TestBuildJobSpecWithGPUPlan(c *check.C) {
+	job := &jobTypes.Job{
+		Name: "myjob",
+		Pool: "pool1",
+		Plan: app.Plan{
+			RuntimeClassName:  "nvidia",
+			ExtendedResources: []app.PlanExtendedResource{{Name: "nvidia.com/gpu", Quantity: 1}},
+		},
+		Spec: jobTypes.JobSpec{
+			Container: jobTypes.ContainerInfo{OriginalImageSrc: "ubuntu:latest"},
+		},
+	}
+	spec, err := buildJobSpec(job, s.clusterClient, nil, nil)
+	require.NoError(s.t, err)
+	podSpec := spec.Template.Spec
+	require.NotNil(s.t, podSpec.RuntimeClassName)
+	require.Equal(s.t, "nvidia", *podSpec.RuntimeClassName)
+	gpuLimits := podSpec.Containers[0].Resources.Limits["nvidia.com/gpu"]
+	require.Equal(s.t, "1", gpuLimits.String())
+	gpuRequests := podSpec.Containers[0].Resources.Requests["nvidia.com/gpu"]
+	require.Equal(s.t, "1", gpuRequests.String())
+}
