@@ -4355,9 +4355,13 @@ func (s *S) TestAppAvailable(c *check.C) {
 	c.Assert(err, check.IsNil)
 	version := newSuccessfulAppVersion(c, &a)
 	s.provisioner.AddUnits(context.TODO(), &a, 1, "web", version, nil)
-	c.Assert(available(context.TODO(), &a), check.Equals, true)
+	ok, err := available(context.TODO(), &a)
+	c.Assert(err, check.IsNil)
+	c.Assert(ok, check.Equals, true)
 	s.provisioner.Stop(context.TODO(), &a, "", version, nil)
-	c.Assert(available(context.TODO(), &a), check.Equals, false)
+	ok, err = available(context.TODO(), &a)
+	c.Assert(err, check.IsNil)
+	c.Assert(ok, check.Equals, false)
 }
 
 func (s *S) TestStart(c *check.C) {
