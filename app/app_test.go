@@ -1657,6 +1657,22 @@ func (s *S) TestRemoveCNameWhichNoExists(c *check.C) {
 	c.Assert(err.Error(), check.Equals, "cname ktulu.mycompany.com not exists in app")
 }
 
+func (s *S) TestRemoveCNameFromAnotherApp(c *check.C) {
+	other := &appTypes.App{Name: "other", TeamOwner: s.team.Name}
+	err := CreateApp(context.TODO(), other, s.user)
+	c.Assert(err, check.IsNil)
+	err = AddCName(context.TODO(), other, "other.mycompany.com")
+	c.Assert(err, check.IsNil)
+	a := &appTypes.App{Name: "ktulu", TeamOwner: s.team.Name}
+	err = CreateApp(context.TODO(), a, s.user)
+	c.Assert(err, check.IsNil)
+	err = RemoveCName(context.TODO(), a, "other.mycompany.com")
+	c.Assert(err, check.ErrorMatches, "cname other.mycompany.com not exists in app")
+	a, err = GetByName(context.TODO(), a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(a.CName, check.DeepEquals, []string{})
+}
+
 func (s *S) TestRemoveMoreThanOneCName(c *check.C) {
 	a := &appTypes.App{Name: "ktulu", TeamOwner: s.team.Name}
 	err := CreateApp(context.TODO(), a, s.user)

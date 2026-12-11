@@ -658,13 +658,14 @@ var updateApp = action.Action{
 var checkCNameExists = action.Action{
 	Name: "cname-exists",
 	Forward: func(ctx action.FWContext) (action.Result, error) {
+		app := ctx.Params[0].(*appTypes.App)
 		cnames := ctx.Params[1].([]string)
 		collection, err := storagev2.AppsCollection()
 		if err != nil {
 			return nil, err
 		}
 		for _, cname := range cnames {
-			cs, err := collection.CountDocuments(ctx.Context, mongoBSON.M{"cname": cname})
+			cs, err := collection.CountDocuments(ctx.Context, mongoBSON.M{"name": app.Name, "cname": cname})
 			if err != nil {
 				return nil, err
 			}
