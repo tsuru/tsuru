@@ -1347,8 +1347,18 @@ func (p *kubernetesProvisioner) IsVolumeProvisioned(ctx context.Context, volumeN
 }
 
 func (p *kubernetesProvisioner) ValidateVolume(ctx context.Context, vol *volumeTypes.Volume) error {
-	_, err := validateVolume(vol)
-	return err
+	opts, err := validateVolume(vol)
+	if err != nil {
+		return err
+	}
+	if opts.Plugin != pluginImage {
+		return nil
+	}
+	client, err := clusterForPool(ctx, vol.Pool)
+	if err != nil {
+		return err
+	}
+	return checkVolumePluginEnabled(client, vol.Pool, vol, opts)
 }
 
 func (p *kubernetesProvisioner) UpdateApp(ctx context.Context, old, new *appTypes.App, w io.Writer) error {
