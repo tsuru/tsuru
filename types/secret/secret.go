@@ -1,0 +1,56 @@
+// Copyright 2026 tsuru authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package secret defines the storage of private environment variables in a
+// trusted secret service. See https://github.com/tsuru/tsuru/issues/2958.
+package secret
+
+import (
+	"context"
+	"errors"
+)
+
+var ErrNotEnabled = errors.New("secret storage is not enabled")
+
+type SecretStorage interface {
+	// Enabled reports whether values must be kept out of the database.
+	Enabled() bool
+	// Get returns all key/value pairs stored at path. A path that does not
+	// exist returns an empty map and a nil error.
+	Get(ctx context.Context, path string) (map[string]string, error)
+	// Put replaces the whole content of path.
+	Put(ctx context.Context, path string, values map[string]string) error
+	// Delete permanently removes path and all of its versions.
+	Delete(ctx context.Context, path string) error
+}
+
+// Marker is stored in the app and job documents once their private values
+// were written to a secret storage. It is needed because an empty value
+// cannot be told apart from a legitimately empty variable.
+type Marker struct {
+	// Backend is the name of the storage holding the values, e.g. "vault".
+	Backend string
+	// Pruned is true when private values were removed from the database.
+	Pruned bool
+}
+
+var _ SecretStorage = NoopStorage{}
+
+// NoopStorage is the default SecretStorage. Enabled returns false, so callers
+// keep values in the database and never call the other methods.
+type NoopStorage struct{}
+
+func (NoopStorage) Enabled() bool { return false }
+
+func (NoopStorage) Get(ctx context.Context, path string) (map[string]string, error) {
+	return nil, ErrNotEnabled
+}
+
+func (NoopStorage) Put(ctx context.Context, path string, values map[string]string) error {
+	return ErrNotEnabled
+}
+
+func (NoopStorage) Delete(ctx context.Context, path string) error {
+	return ErrNotEnabled
+}

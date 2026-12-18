@@ -13,6 +13,7 @@ import (
 	"github.com/tsuru/tsuru/types/provision"
 	"github.com/tsuru/tsuru/types/quota"
 	"github.com/tsuru/tsuru/types/router"
+	"github.com/tsuru/tsuru/types/secret"
 	"github.com/tsuru/tsuru/types/volume"
 )
 
@@ -47,6 +48,10 @@ type App struct {
 	UUID string
 
 	Quota quota.Quota
+
+	// SecretStorage is set once private env values were written to a secret
+	// storage; nil means values live in the database.
+	SecretStorage *secret.Marker `json:"-" bson:",omitempty"`
 }
 
 var CertIssuerDotReplacement = "_dot_"
