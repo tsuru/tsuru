@@ -14,6 +14,7 @@ import (
 	"github.com/tsuru/tsuru/types/provision"
 	"github.com/tsuru/tsuru/types/quota"
 	"github.com/tsuru/tsuru/types/router"
+	"github.com/tsuru/tsuru/types/secret"
 	"github.com/tsuru/tsuru/types/tracker"
 	"github.com/tsuru/tsuru/types/volume"
 )
@@ -36,6 +37,7 @@ type MockService struct {
 	Pool            *provision.MockPoolService
 	VolumeService   *volume.MockVolumeService
 	JobService      *job.MockJobService
+	Secret          *secret.MockSecretStorage
 }
 
 // SetMockService return a new MockService and set as a servicemanager
@@ -58,6 +60,8 @@ func SetMockService(m *MockService) {
 		Storage: volume.MockVolumeStorage{},
 	}
 	m.JobService = &job.MockJobService{}
+	// disabled by default so existing suites keep the database code path
+	m.Secret = &secret.MockSecretStorage{Disabled: true}
 
 	servicemanager.App = m.App
 	servicemanager.AppCache = m.Cache
@@ -75,6 +79,7 @@ func SetMockService(m *MockService) {
 	servicemanager.Pool = m.Pool
 	servicemanager.Volume = m.VolumeService
 	servicemanager.Job = m.JobService
+	servicemanager.Secret = m.Secret
 }
 
 func (m *MockService) ResetCache() {

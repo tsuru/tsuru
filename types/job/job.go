@@ -13,6 +13,7 @@ import (
 	"github.com/tsuru/tsuru/types/bind"
 	bindTypes "github.com/tsuru/tsuru/types/bind"
 	"github.com/tsuru/tsuru/types/provision"
+	"github.com/tsuru/tsuru/types/secret"
 )
 
 // Job is another main type in tsuru as of version 1.13
@@ -32,6 +33,10 @@ type Job struct {
 	DeployOptions *DeployOptions `json:"deployOptions"`
 
 	Spec JobSpec `json:"spec"`
+
+	// SecretStorage is set once private env values were written to a secret
+	// storage; nil means values live in the database.
+	SecretStorage *secret.Marker `json:"-" bson:",omitempty"`
 }
 
 func (job *Job) GetName() string {
