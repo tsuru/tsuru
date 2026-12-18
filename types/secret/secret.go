@@ -3,7 +3,7 @@
 // license that can be found in the LICENSE file.
 
 // Package secret defines the storage of private environment variables in a
-// trusted secret service. See docs/rfcs/0001-secret-storage.md.
+// trusted secret service. See https://github.com/tsuru/tsuru/issues/2958.
 package secret
 
 import (
@@ -16,7 +16,8 @@ var ErrNotEnabled = errors.New("secret storage is not enabled")
 type SecretStorage interface {
 	// Enabled reports whether values must be kept out of the database.
 	Enabled() bool
-	// Get returns all key/value pairs stored at path.
+	// Get returns all key/value pairs stored at path. A path that does not
+	// exist returns an empty map and a nil error.
 	Get(ctx context.Context, path string) (map[string]string, error)
 	// Put replaces the whole content of path.
 	Put(ctx context.Context, path string, values map[string]string) error
