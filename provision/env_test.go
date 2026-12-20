@@ -17,6 +17,7 @@ import (
 	_ "github.com/tsuru/tsuru/storage/mongodb"
 	appTypes "github.com/tsuru/tsuru/types/app"
 	bindTypes "github.com/tsuru/tsuru/types/bind"
+	jobTypes "github.com/tsuru/tsuru/types/job"
 	"github.com/tsuru/tsuru/types/secret"
 	check "gopkg.in/check.v1"
 )
@@ -210,4 +211,72 @@ func (s *S) TestResolveAppSecretsReadsEachPrivateInstanceOnce(c *check.C) {
 	c.Assert(got.ServiceEnvs[1].Value, check.Equals, "p")
 	// one read for db1, and no read for the instance with only public variables
 	c.Assert(storage.gets, check.DeepEquals, []string{"apps/myapp", "apps/myapp/services/mysql/db1"})
+}
+
+func (s *S) TestResolveJobSecretsFromDatabase(c *check.C) {
+	j := &jobTypes.Job{Name: "myjob", Spec: jobTypes.JobSpec{Envs: []bindTypes.EnvVar{{Name: "A", Value: "db"}}}}
+	got, err := provision.ResolveJobSecrets(context.TODO(), j)
+	c.Assert(err, check.IsNil)
+	c.Assert(got, check.Equals, j)
+
+	// the storage is enabled, but the job is not migrated yet
+	s.mockService.Secret.Disabled = false
+	got, err = provision.ResolveJobSecrets(context.TODO(), j)
+	c.Assert(err, check.IsNil)
+	c.Assert(got, check.Equals, j)
+}
+
+func (s *S) TestResolveJobSecretsFromStorage(c *check.C) {
+	ctx := context.TODO()
+	s.mockService.Secret.Disabled = false
+	err := s.mockService.Secret.Put(ctx, "jobs/myjob", secret.Values{"PRIV": "s3cret", "PUB": "ignored"})
+	c.Assert(err, check.IsNil)
+	err = s.mockService.Secret.Put(ctx, "jobs/myjob/services/mysql/db1", secret.Values{"DB_PASS": "one"})
+	c.Assert(err, check.IsNil)
+	err = s.mockService.Secret.Put(ctx, "jobs/myjob/services/mysql/db2", secret.Values{"DB_PASS": "two"})
+	c.Assert(err, check.IsNil)
+	// an app with the same name must not give its values to the job
+	err = s.mockService.Secret.Put(ctx, "apps/myjob", secret.Values{"PRIV": "from the app"})
+	c.Assert(err, check.IsNil)
+	j := &jobTypes.Job{
+		Name: "myjob",
+		Spec: jobTypes.JobSpec{
+			Envs: []bindTypes.EnvVar{
+				{Name: "PRIV"},
+				{Name: "PUB", Value: "pub", Public: true},
+			},
+			ServiceEnvs: []bindTypes.ServiceEnvVar{
+				{EnvVar: bindTypes.EnvVar{Name: "DB_PASS"}, ServiceName: "mysql", InstanceName: "db1"},
+				{EnvVar: bindTypes.EnvVar{Name: "DB_PASS"}, ServiceName: "mysql", InstanceName: "db2"},
+				{EnvVar: bindTypes.EnvVar{Name: "DB_HOST", Value: "host", Public: true}, ServiceName: "mysql", InstanceName: "db1"},
+			},
+		},
+		SecretStorage: &secret.Marker{Backend: "vault", Pruned: true},
+	}
+	got, err := provision.ResolveJobSecrets(ctx, j)
+	c.Assert(err, check.IsNil)
+	c.Assert(got.Spec.Envs[0].Value, check.Equals, "s3cret")
+	c.Assert(got.Spec.Envs[1].Value, check.Equals, "pub")
+	c.Assert(got.Spec.ServiceEnvs[0].Value, check.Equals, "one")
+	c.Assert(got.Spec.ServiceEnvs[1].Value, check.Equals, "two")
+	c.Assert(got.Spec.ServiceEnvs[2].Value, check.Equals, "host")
+	// the original job keeps no value, so a save of it cannot leak one
+	c.Assert(j.Spec.Envs[0].Value, check.Equals, "")
+	c.Assert(j.Spec.ServiceEnvs[0].Value, check.Equals, "")
+}
+
+func (s *S) TestResolveJobSecretsErrors(c *check.C) {
+	j := &jobTypes.Job{
+		Name:          "myjob",
+		Spec:          jobTypes.JobSpec{Envs: []bindTypes.EnvVar{{Name: "PRIV"}}},
+		SecretStorage: &secret.Marker{Backend: "vault", Pruned: true},
+	}
+	// pruned job with no storage configured
+	_, err := provision.ResolveJobSecrets(context.TODO(), j)
+	c.Assert(err, check.ErrorMatches, `job "myjob": private values are in the secret storage "vault", which is not configured`)
+
+	// the storage does not have the variable
+	s.mockService.Secret.Disabled = false
+	_, err = provision.ResolveJobSecrets(context.TODO(), j)
+	c.Assert(err, check.ErrorMatches, `private variable "PRIV" of job "myjob" is not in the secret storage`)
 }

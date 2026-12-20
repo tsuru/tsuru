@@ -126,8 +126,12 @@ func (b *kubernetesBuilder) BuildJob(ctx context.Context, job *jobTypes.Job, opt
 	dstImages := make([]string, 0, 2)
 	dstImages = append(dstImages, dstImage)
 
+	jobWithSecrets, err := provision.ResolveJobSecrets(ctx, job)
+	if err != nil {
+		return "", err
+	}
 	jobEnvVars := make(map[string]string)
-	for k, v := range servicemanager.Job.GetEnvs(ctx, job) {
+	for k, v := range servicemanager.Job.GetEnvs(ctx, jobWithSecrets) {
 		jobEnvVars[k] = v.Value
 	}
 
