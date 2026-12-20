@@ -12,10 +12,12 @@ import (
 	"github.com/tsuru/tsuru/db/storagev2"
 	"github.com/tsuru/tsuru/provision"
 	"github.com/tsuru/tsuru/provision/provisiontest"
+	"github.com/tsuru/tsuru/servicemanager"
 	servicemock "github.com/tsuru/tsuru/servicemanager/mock"
 	_ "github.com/tsuru/tsuru/storage/mongodb"
 	appTypes "github.com/tsuru/tsuru/types/app"
 	bindTypes "github.com/tsuru/tsuru/types/bind"
+	"github.com/tsuru/tsuru/types/secret"
 	check "gopkg.in/check.v1"
 )
 
@@ -110,4 +112,102 @@ func (s *S) TestEnvsForAppCustomConfig(c *check.C) {
 		{Name: "port", Value: "8989", Public: true},
 		{Name: "PORT", Value: "8989", Public: true},
 	})
+}
+
+func (s *S) TestResolveAppSecretsFromDatabase(c *check.C) {
+	a := &appTypes.App{Name: "myapp", Env: map[string]bindTypes.EnvVar{"A": {Name: "A", Value: "db"}}}
+	got, err := provision.ResolveAppSecrets(context.TODO(), a)
+	c.Assert(err, check.IsNil)
+	c.Assert(got, check.Equals, a)
+
+	// the storage is enabled, but the app is not migrated yet
+	s.mockService.Secret.Disabled = false
+	got, err = provision.ResolveAppSecrets(context.TODO(), a)
+	c.Assert(err, check.IsNil)
+	c.Assert(got, check.Equals, a)
+}
+
+func (s *S) TestResolveAppSecretsFromStorage(c *check.C) {
+	ctx := context.TODO()
+	s.mockService.Secret.Disabled = false
+	err := s.mockService.Secret.Put(ctx, "apps/myapp", secret.Values{"PRIV": "s3cret", "PUB": "ignored"})
+	c.Assert(err, check.IsNil)
+	err = s.mockService.Secret.Put(ctx, "apps/myapp/services/mysql/db1", secret.Values{"DB_PASS": "one"})
+	c.Assert(err, check.IsNil)
+	err = s.mockService.Secret.Put(ctx, "apps/myapp/services/mysql/db2", secret.Values{"DB_PASS": "two"})
+	c.Assert(err, check.IsNil)
+	a := &appTypes.App{
+		Name: "myapp",
+		Env: map[string]bindTypes.EnvVar{
+			"PRIV": {Name: "PRIV"},
+			"PUB":  {Name: "PUB", Value: "pub", Public: true},
+		},
+		ServiceEnvs: []bindTypes.ServiceEnvVar{
+			{EnvVar: bindTypes.EnvVar{Name: "DB_PASS"}, ServiceName: "mysql", InstanceName: "db1"},
+			{EnvVar: bindTypes.EnvVar{Name: "DB_PASS"}, ServiceName: "mysql", InstanceName: "db2"},
+			{EnvVar: bindTypes.EnvVar{Name: "DB_HOST", Value: "host", Public: true}, ServiceName: "mysql", InstanceName: "db1"},
+		},
+		SecretStorage: &secret.Marker{Backend: "vault", Pruned: true},
+	}
+	got, err := provision.ResolveAppSecrets(ctx, a)
+	c.Assert(err, check.IsNil)
+	c.Assert(got.Env["PRIV"].Value, check.Equals, "s3cret")
+	c.Assert(got.Env["PUB"].Value, check.Equals, "pub")
+	c.Assert(got.ServiceEnvs[0].Value, check.Equals, "one")
+	c.Assert(got.ServiceEnvs[1].Value, check.Equals, "two")
+	c.Assert(got.ServiceEnvs[2].Value, check.Equals, "host")
+	// the original app keeps no value, so a save of it cannot leak one
+	c.Assert(a.Env["PRIV"].Value, check.Equals, "")
+	c.Assert(a.ServiceEnvs[0].Value, check.Equals, "")
+}
+
+func (s *S) TestResolveAppSecretsErrors(c *check.C) {
+	a := &appTypes.App{
+		Name:          "myapp",
+		Env:           map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV"}},
+		SecretStorage: &secret.Marker{Backend: "vault", Pruned: true},
+	}
+	// pruned app with no storage configured
+	_, err := provision.ResolveAppSecrets(context.TODO(), a)
+	c.Assert(err, check.ErrorMatches, `app "myapp": private values are in the secret storage "vault", which is not configured`)
+
+	// the storage does not have the variable
+	s.mockService.Secret.Disabled = false
+	_, err = provision.ResolveAppSecrets(context.TODO(), a)
+	c.Assert(err, check.ErrorMatches, `private variable "PRIV" of app "myapp" is not in the secret storage`)
+}
+
+// countingSecretStorage records the paths that the code reads.
+type countingSecretStorage struct {
+	secret.SecretStorage
+	gets []string
+}
+
+func (s *countingSecretStorage) Get(ctx context.Context, path string) (secret.Values, error) {
+	s.gets = append(s.gets, path)
+	return s.SecretStorage.Get(ctx, path)
+}
+
+func (s *S) TestResolveAppSecretsReadsEachPrivateInstanceOnce(c *check.C) {
+	ctx := context.TODO()
+	s.mockService.Secret.Disabled = false
+	err := s.mockService.Secret.Put(ctx, "apps/myapp/services/mysql/db1", secret.Values{"DB_USER": "u", "DB_PASS": "p"})
+	c.Assert(err, check.IsNil)
+	storage := &countingSecretStorage{SecretStorage: s.mockService.Secret}
+	servicemanager.Secret = storage
+	a := &appTypes.App{
+		Name: "myapp",
+		ServiceEnvs: []bindTypes.ServiceEnvVar{
+			{EnvVar: bindTypes.EnvVar{Name: "DB_USER"}, ServiceName: "mysql", InstanceName: "db1"},
+			{EnvVar: bindTypes.EnvVar{Name: "DB_PASS"}, ServiceName: "mysql", InstanceName: "db1"},
+			{EnvVar: bindTypes.EnvVar{Name: "REDIS_HOST", Value: "host", Public: true}, ServiceName: "redis", InstanceName: "cache"},
+		},
+		SecretStorage: &secret.Marker{Backend: "vault", Pruned: true},
+	}
+	got, err := provision.ResolveAppSecrets(ctx, a)
+	c.Assert(err, check.IsNil)
+	c.Assert(got.ServiceEnvs[0].Value, check.Equals, "u")
+	c.Assert(got.ServiceEnvs[1].Value, check.Equals, "p")
+	// one read for db1, and no read for the instance with only public variables
+	c.Assert(storage.gets, check.DeepEquals, []string{"apps/myapp", "apps/myapp/services/mysql/db1"})
 }

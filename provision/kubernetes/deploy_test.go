@@ -30,6 +30,7 @@ import (
 	bindTypes "github.com/tsuru/tsuru/types/bind"
 	eventTypes "github.com/tsuru/tsuru/types/event"
 	provTypes "github.com/tsuru/tsuru/types/provision"
+	secretTypes "github.com/tsuru/tsuru/types/secret"
 	volumeTypes "github.com/tsuru/tsuru/types/volume"
 	check "gopkg.in/check.v1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -3415,6 +3416,57 @@ func (s *S) TestServiceManagerDeployServiceWithEscapedEnvs(c *check.C) {
 		"TSURU_SERVICES": []byte("{}"),
 		"env1":           []byte("a$()b$$c"),
 	}, secret.Data)
+}
+
+func (s *S) TestServiceManagerDeployServiceFromSecretStorage(c *check.C) {
+	waitDep := s.mock.DeploymentReactions(c)
+	defer waitDep()
+	s.mockService.Secret.Disabled = false
+	m := serviceManager{client: s.clusterClient}
+	a := &appTypes.App{
+		Name:          "myapp",
+		TeamOwner:     s.team.Name,
+		Env:           map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV"}},
+		SecretStorage: &secretTypes.Marker{Backend: "vault", Pruned: true},
+	}
+	err := app.CreateApp(context.TODO(), a, s.user)
+	require.NoError(s.t, err)
+	err = s.mockService.Secret.Put(context.TODO(), "apps/myapp", secretTypes.Values{
+		"PRIV": "s3cret",
+		// app creation stores these two as private variables
+		"TSURU_APPNAME": a.Name,
+		"TSURU_APPDIR":  appTypes.DefaultAppDir,
+	})
+	require.NoError(s.t, err)
+	version := newCommittedVersion(c, a, map[string][]string{
+		"p1": {"cm1"},
+	})
+	deploy := func() {
+		err = servicecommon.RunServicePipeline(context.TODO(), &m, 0, provision.DeployArgs{
+			App:              a,
+			Version:          version,
+			PreserveVersions: true,
+		}, servicecommon.ProcessSpec{
+			"p1": servicecommon.ProcessState{Start: true, Restart: true},
+		})
+		require.NoError(s.t, err)
+		waitDep()
+	}
+	ns, err := s.client.AppNamespace(context.TODO(), a)
+	require.NoError(s.t, err)
+
+	deploy()
+	k8sSecret, err := s.client.Clientset.CoreV1().Secrets(ns).Get(context.TODO(), appSecretPrefix+"myapp-p1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.Equal(s.t, []byte("s3cret"), k8sSecret.Data["PRIV"])
+
+	// with disable-secrets the values go inline in the pod spec
+	s.clusterClient.CustomData[disableSecretsKey] = "true"
+	defer delete(s.clusterClient.CustomData, disableSecretsKey)
+	deploy()
+	dep, err := s.client.Clientset.AppsV1().Deployments(ns).Get(context.TODO(), "myapp-p1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.Contains(s.t, dep.Spec.Template.Spec.Containers[0].Env, apiv1.EnvVar{Name: "PRIV", Value: "s3cret"})
 }
 
 func (s *S) TestServiceManagerDeployServiceWithVolumes(c *check.C) {

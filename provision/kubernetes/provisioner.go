@@ -1283,7 +1283,11 @@ func runIsolatedCmdPod(ctx context.Context, client *ClusterClient, opts execOpts
 		}
 		opts.image = version.VersionInfo().DeployImage
 	}
-	appEnvs := provision.EnvsForAppAndVersion(opts.app, "", version)
+	appWithSecrets, err := provision.ResolveAppSecrets(ctx, opts.app)
+	if err != nil {
+		return err
+	}
+	appEnvs := provision.EnvsForAppAndVersion(appWithSecrets, "", version)
 	var envs []apiv1.EnvVar
 	for _, envData := range appEnvs {
 		envs = append(envs, apiv1.EnvVar{Name: envData.Name, Value: envData.Value})

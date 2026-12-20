@@ -25,7 +25,9 @@ import (
 	servicemock "github.com/tsuru/tsuru/servicemanager/mock"
 	_ "github.com/tsuru/tsuru/storage/mongodb"
 	appTypes "github.com/tsuru/tsuru/types/app"
+	bindTypes "github.com/tsuru/tsuru/types/bind"
 	provTypes "github.com/tsuru/tsuru/types/provision"
+	"github.com/tsuru/tsuru/types/secret"
 	check "gopkg.in/check.v1"
 )
 
@@ -224,6 +226,40 @@ func (s *S) TestRunServicePipeline(c *check.C) {
 		{action: "cleanup", app: fakeApp, versionNumber: newVersion.Version()},
 	})
 	c.Assert(newVersion.VersionInfo().DeploySuccessful, check.Equals, true)
+}
+
+func (s *S) TestRunServicePipelineSecretStorage(c *check.C) {
+	s.mockService.Secret.Disabled = false
+	defer func() { s.mockService.Secret.Disabled = true }()
+	m := &recordManager{}
+	fakeApp := provisiontest.NewFakeApp("myapp", "whitespace", 1)
+	fakeApp.Env = map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV"}}
+	fakeApp.SecretStorage = &secret.Marker{Backend: "vault", Pruned: true}
+	version := newVersion(c, fakeApp, map[string]any{
+		"processes": map[string]any{
+			"web":    "python web",
+			"worker": "python worker",
+		},
+	})
+
+	// the storage does not have the variable: nothing is deployed
+	err := RunServicePipeline(context.TODO(), m, 0, provision.DeployArgs{App: fakeApp, Version: version}, nil)
+	c.Assert(err, check.ErrorMatches, `private variable "PRIV" of app "myapp" is not in the secret storage`)
+	c.Assert(m.calls, check.HasLen, 0)
+
+	err = s.mockService.Secret.Put(context.TODO(), "apps/myapp", secret.Values{"PRIV": "s3cret"})
+	c.Assert(err, check.IsNil)
+	err = RunServicePipeline(context.TODO(), m, 0, provision.DeployArgs{App: fakeApp, Version: version}, nil)
+	c.Assert(err, check.IsNil)
+	deploys := 0
+	for _, call := range m.calls {
+		if call.action == "deploy" {
+			deploys++
+			c.Assert(call.app.Env["PRIV"].Value, check.Equals, "s3cret")
+		}
+	}
+	c.Assert(deploys, check.Equals, 2)
+	c.Assert(fakeApp.Env["PRIV"].Value, check.Equals, "")
 }
 
 func (s *S) TestRunServicePipelineNilSpec(c *check.C) {
