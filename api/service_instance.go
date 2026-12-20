@@ -350,12 +350,21 @@ func removeServiceInstance(w http.ResponseWriter, r *http.Request, t auth.Token)
 	if !allowed {
 		return permission.ErrUnauthorized
 	}
+	unbindAllBool, _ := strconv.ParseBool(unbindAll)
+	var extraTargets []eventTypes.ExtraTarget
+	if unbindAllBool {
+		// lock the apps, so that a bind cannot save a stale copy, see app.RemoveInstance
+		for _, appName := range serviceInstance.Apps {
+			extraTargets = append(extraTargets, eventTypes.ExtraTarget{Target: appTarget(appName), Lock: true})
+		}
+	}
 	evt, err := event.New(ctx, &event.Opts{
-		Target:     serviceInstanceTarget(serviceName, instanceName),
-		Kind:       permission.PermServiceInstanceDelete,
-		Owner:      t,
-		RemoteAddr: r.RemoteAddr,
-		CustomData: event.FormToCustomData(InputFields(r)),
+		Target:       serviceInstanceTarget(serviceName, instanceName),
+		ExtraTargets: extraTargets,
+		Kind:         permission.PermServiceInstanceDelete,
+		Owner:        t,
+		RemoteAddr:   r.RemoteAddr,
+		CustomData:   event.FormToCustomData(InputFields(r)),
 		Allowed: event.Allowed(permission.PermServiceInstanceReadEvents,
 			contextsForServiceInstance(serviceInstance, serviceName)...),
 	})
@@ -365,7 +374,6 @@ func removeServiceInstance(w http.ResponseWriter, r *http.Request, t auth.Token)
 	evt.SetLogWriter(writer)
 	defer func() { evt.Done(ctx, err) }()
 	requestID := requestIDHeader(r)
-	unbindAllBool, _ := strconv.ParseBool(unbindAll)
 	if unbindAllBool {
 		for _, appName := range serviceInstance.Apps {
 			_, app, instErr := getServiceInstance(ctx, serviceInstance.ServiceName, serviceInstance.Name, appName)
