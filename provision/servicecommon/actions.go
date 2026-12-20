@@ -62,6 +62,8 @@ type ServiceManager interface {
 }
 
 type DeployServiceOpts struct {
+	// App already has the values of its private variables, see
+	// provision.ResolveAppSecrets.
 	App              *appTypes.App
 	ProcessName      string
 	Labels           *provision.LabelSet
@@ -96,6 +98,13 @@ func RunServicePipeline(ctx context.Context, manager ServiceManager, oldVersionN
 			newSpec[p] = updateSpec[p]
 		}
 	}
+	// read the secret storage once, before any change: every process and the
+	// rollback use the same values, and a storage failure cannot stop the
+	// pipeline between two processes
+	appWithSecrets, err := provision.ResolveAppSecrets(ctx, args.App)
+	if err != nil {
+		return err
+	}
 	pipeline := action.NewPipeline(
 		updateServices,
 		updateImageInDB,
@@ -103,7 +112,7 @@ func RunServicePipeline(ctx context.Context, manager ServiceManager, oldVersionN
 	)
 	return pipeline.Execute(ctx, &pipelineArgs{
 		manager:          manager,
-		app:              args.App,
+		app:              appWithSecrets,
 		preserveVersions: args.PreserveVersions,
 		oldVersionNumber: oldVersionNumber,
 		oldVersion:       oldVersion,

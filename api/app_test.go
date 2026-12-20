@@ -47,6 +47,7 @@ import (
 	permTypes "github.com/tsuru/tsuru/types/permission"
 	provTypes "github.com/tsuru/tsuru/types/provision"
 	"github.com/tsuru/tsuru/types/quota"
+	"github.com/tsuru/tsuru/types/secret"
 	tagTypes "github.com/tsuru/tsuru/types/tag"
 	mongoBSON "go.mongodb.org/mongo-driver/bson"
 	check "gopkg.in/check.v1"
@@ -3343,6 +3344,46 @@ func (s *S) TestGetEnv(c *check.C) {
 	c.Assert(recorder.Header().Get("Content-Type"), check.Equals, "application/json")
 }
 
+func (s *S) TestGetEnvFromSecretStorage(c *check.C) {
+	s.mockService.Secret.Disabled = false
+	a := appTypes.App{
+		Name:      "everything-i-want",
+		Platform:  "zend",
+		TeamOwner: s.team.Name,
+		Env: map[string]bindTypes.EnvVar{
+			"DATABASE_PASSWORD": {Name: "DATABASE_PASSWORD", Public: false},
+		},
+		SecretStorage: &secret.Marker{Backend: "vault", Pruned: true},
+	}
+	err := app.CreateApp(context.TODO(), &a, s.user)
+	c.Assert(err, check.IsNil)
+	err = s.mockService.Secret.Put(context.TODO(), "apps/everything-i-want", secret.Values{
+		"DATABASE_PASSWORD": "s3cret",
+		// app creation stores these two as private variables
+		"TSURU_APPNAME": a.Name,
+		"TSURU_APPDIR":  appTypes.DefaultAppDir,
+	})
+	c.Assert(err, check.IsNil)
+	for _, url := range []string{"/apps/everything-i-want/env?env=DATABASE_PASSWORD", "/apps/everything-i-want/env"} {
+		request, err := http.NewRequest("GET", url, nil)
+		c.Assert(err, check.IsNil)
+		request.Header.Set("Authorization", "b "+s.token.GetValue())
+		recorder := httptest.NewRecorder()
+		s.testServer.ServeHTTP(recorder, request)
+		c.Assert(recorder.Code, check.Equals, http.StatusOK)
+		var result []bindTypes.EnvVar
+		err = json.Unmarshal(recorder.Body.Bytes(), &result)
+		c.Assert(err, check.IsNil)
+		var got string
+		for _, e := range result {
+			if e.Name == "DATABASE_PASSWORD" {
+				got = e.Value
+			}
+		}
+		c.Assert(got, check.Equals, "s3cret")
+	}
+}
+
 func (s *S) TestGetEnvMultipleVariables(c *check.C) {
 	a := appTypes.App{
 		Name:      "four-sticks",
@@ -6473,10 +6514,10 @@ func (s *S) TestListCertificates(c *check.C) {
 	recorder := httptest.NewRecorder()
 	s.testServer.ServeHTTP(recorder, request)
 	c.Assert(recorder.Code, check.Equals, http.StatusOK)
-	certs := map[string]map[string]string{}
+	certs := map[string]secret.Values{}
 	err = json.Unmarshal(recorder.Body.Bytes(), &certs)
 	c.Assert(err, check.IsNil)
-	c.Assert(certs, check.DeepEquals, map[string]map[string]string{
+	c.Assert(certs, check.DeepEquals, map[string]secret.Values{
 		"fake-tls": {
 			"app.io":                  string(testCert),
 			"myapp.faketlsrouter.com": "<mock cert>",
@@ -6503,10 +6544,10 @@ func (s *S) TestListCertificatesLegacy(c *check.C) {
 	recorder := httptest.NewRecorder()
 	s.testServer.ServeHTTP(recorder, request)
 	c.Assert(recorder.Code, check.Equals, http.StatusOK)
-	certs := map[string]map[string]string{}
+	certs := map[string]secret.Values{}
 	err = json.Unmarshal(recorder.Body.Bytes(), &certs)
 	c.Assert(err, check.IsNil)
-	c.Assert(certs, check.DeepEquals, map[string]map[string]string{
+	c.Assert(certs, check.DeepEquals, map[string]secret.Values{
 		"fake-tls": {
 			"app.io":                  string(testCert),
 			"myapp.faketlsrouter.com": "<mock cert>",

@@ -306,8 +306,12 @@ func (b *kubernetesBuilder) buildContainerImage(ctx context.Context, app *apptyp
 		}
 	}
 
+	appWithSecrets, err := provision.ResolveAppSecrets(ctx, app)
+	if err != nil {
+		return nil, err
+	}
 	envs := make(map[string]string)
-	for k, v := range provision.EnvsForApp(app) {
+	for k, v := range provision.EnvsForApp(appWithSecrets) {
 		envs[k] = v.Value
 	}
 

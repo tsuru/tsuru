@@ -1030,6 +1030,10 @@ func getAppEnv(w http.ResponseWriter, r *http.Request, t auth.Token) error {
 		return permission.ErrUnauthorized
 	}
 
+	a, err = provision.ResolveAppSecrets(ctx, a)
+	if err != nil {
+		return err
+	}
 	return writeEnvVars(w, a, variables...)
 }
 

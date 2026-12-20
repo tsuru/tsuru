@@ -1,0 +1,42 @@
+// Copyright 2026 tsuru authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package provision
+
+import (
+	"fmt"
+
+	"github.com/tsuru/tsuru/types/secret"
+)
+
+// privateValuesInStorage reports whether the private values of an app or a
+// job are in the secret storage. If it returns false, the values are in the
+// database.
+func privateValuesInStorage(storage secret.SecretStorage, marker *secret.Marker) (bool, error) {
+	enabled := storage.Enabled()
+	migrated := marker != nil
+	if !enabled && !migrated {
+		return false, nil
+	}
+	if enabled {
+		return migrated, nil
+	}
+	// storage off, but the owner has a marker
+	if marker.Pruned {
+		return false, fmt.Errorf("private values are in the secret storage %q, which is not configured", marker.Backend)
+	}
+	return false, nil
+}
+
+// secretPath returns the path of the private values of an owner. kind is
+// "apps" or "jobs". The storage adds its own prefix.
+func secretPath(kind, owner string) string {
+	return kind + "/" + owner
+}
+
+// secretServicePath returns the path of the private values that a service
+// instance bind exports to an owner.
+func secretServicePath(kind, owner, service, instance string) string {
+	return secretPath(kind, owner) + "/services/" + service + "/" + instance
+}
