@@ -17,7 +17,7 @@ func TestNoopStorage(t *testing.T) {
 	require.False(t, s.Enabled())
 	_, err := s.Get(ctx, "apps/myapp")
 	require.ErrorIs(t, err, ErrNotEnabled)
-	require.ErrorIs(t, s.Put(ctx, "apps/myapp", map[string]string{"A": "1"}), ErrNotEnabled)
+	require.ErrorIs(t, s.Put(ctx, "apps/myapp", Values{"A": "1"}), ErrNotEnabled)
 	require.ErrorIs(t, s.Delete(ctx, "apps/myapp"), ErrNotEnabled)
 }
 
@@ -30,20 +30,20 @@ func TestMockSecretStorage(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, got)
 
-	values := map[string]string{"A": "1", "B": "2"}
+	values := Values{"A": "1", "B": "2"}
 	require.NoError(t, s.Put(ctx, "apps/myapp", values))
 	values["A"] = "changed by the caller"
 
 	got, err = s.Get(ctx, "apps/myapp")
 	require.NoError(t, err)
-	require.Equal(t, map[string]string{"A": "1", "B": "2"}, got)
+	require.Equal(t, Values{"A": "1", "B": "2"}, got)
 	got["B"] = "changed by the caller"
 
 	// Put replaces the whole content of path
-	require.NoError(t, s.Put(ctx, "apps/myapp", map[string]string{"B": "2"}))
+	require.NoError(t, s.Put(ctx, "apps/myapp", Values{"B": "2"}))
 	got, err = s.Get(ctx, "apps/myapp")
 	require.NoError(t, err)
-	require.Equal(t, map[string]string{"B": "2"}, got)
+	require.Equal(t, Values{"B": "2"}, got)
 
 	require.NoError(t, s.Delete(ctx, "apps/myapp"))
 	got, err = s.Get(ctx, "apps/myapp")

@@ -18,22 +18,22 @@ type MockSecretStorage struct {
 	Disabled bool
 
 	mu   sync.Mutex
-	data map[string]map[string]string
+	data map[string]Values
 }
 
 func (m *MockSecretStorage) Enabled() bool { return !m.Disabled }
 
-func (m *MockSecretStorage) Get(ctx context.Context, path string) (map[string]string, error) {
+func (m *MockSecretStorage) Get(ctx context.Context, path string) (Values, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return maps.Clone(m.data[path]), nil
 }
 
-func (m *MockSecretStorage) Put(ctx context.Context, path string, values map[string]string) error {
+func (m *MockSecretStorage) Put(ctx context.Context, path string, values Values) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.data == nil {
-		m.data = map[string]map[string]string{}
+		m.data = map[string]Values{}
 	}
 	m.data[path] = maps.Clone(values)
 	return nil

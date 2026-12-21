@@ -13,14 +13,17 @@ import (
 
 var ErrNotEnabled = errors.New("secret storage is not enabled")
 
+// Values holds the key/value pairs stored at one path.
+type Values map[string]string
+
 type SecretStorage interface {
 	// Enabled reports whether values must be kept out of the database.
 	Enabled() bool
 	// Get returns all key/value pairs stored at path. A path that does not
 	// exist returns an empty map and a nil error.
-	Get(ctx context.Context, path string) (map[string]string, error)
+	Get(ctx context.Context, path string) (Values, error)
 	// Put replaces the whole content of path.
-	Put(ctx context.Context, path string, values map[string]string) error
+	Put(ctx context.Context, path string, values Values) error
 	// Delete permanently removes path and all of its versions.
 	Delete(ctx context.Context, path string) error
 }
@@ -43,11 +46,11 @@ type NoopStorage struct{}
 
 func (NoopStorage) Enabled() bool { return false }
 
-func (NoopStorage) Get(ctx context.Context, path string) (map[string]string, error) {
+func (NoopStorage) Get(ctx context.Context, path string) (Values, error) {
 	return nil, ErrNotEnabled
 }
 
-func (NoopStorage) Put(ctx context.Context, path string, values map[string]string) error {
+func (NoopStorage) Put(ctx context.Context, path string, values Values) error {
 	return ErrNotEnabled
 }
 
