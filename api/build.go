@@ -93,7 +93,7 @@ func build(w http.ResponseWriter, r *http.Request, t auth.Token) (err error) {
 		Kind:          permission.PermAppBuild,
 		RawOwner:      eventTypes.Owner{Type: eventTypes.OwnerTypeUser, Name: userName},
 		RemoteAddr:    r.RemoteAddr,
-		CustomData:    opts,
+		CustomData:    app.DeployEventData(opts),
 		Allowed:       event.Allowed(permission.PermAppReadEvents, contextsForApp(instance)...),
 		AllowedCancel: event.Allowed(permission.PermAppUpdateEvents, contextsForApp(instance)...),
 		Cancelable:    true,

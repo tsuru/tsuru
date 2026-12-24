@@ -5,6 +5,9 @@
 package app
 
 import (
+	"slices"
+
+	"github.com/tsuru/tsuru/servicemanager"
 	appTypes "github.com/tsuru/tsuru/types/app"
 	bindTypes "github.com/tsuru/tsuru/types/bind"
 )
@@ -26,4 +29,19 @@ func SuppressSensitiveEnvs(a *appTypes.App) {
 			a.ServiceEnvs[i].Value = SuppressedEnv
 		}
 	}
+}
+
+// DeployEventData returns the options that a deploy or build event persists.
+// With the secret storage enabled, the event gets a copy of the app with no
+// private value. The deploy itself keeps the app as it is.
+func DeployEventData(opts DeployOptions) DeployOptions {
+	if !servicemanager.Secret.Enabled() || opts.App == nil {
+		return opts
+	}
+	a := *opts.App
+	// SuppressSensitiveEnvs builds a new Env, but changes ServiceEnvs in place
+	a.ServiceEnvs = slices.Clone(a.ServiceEnvs)
+	SuppressSensitiveEnvs(&a)
+	opts.App = &a
+	return opts
 }
