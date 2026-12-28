@@ -16,6 +16,7 @@ import (
 	"github.com/tsuru/tsuru/event/eventtest"
 	"github.com/tsuru/tsuru/permission"
 	"github.com/tsuru/tsuru/servicemanager"
+	"github.com/tsuru/tsuru/storage"
 	authTypes "github.com/tsuru/tsuru/types/auth"
 	eventTypes "github.com/tsuru/tsuru/types/event"
 	permTypes "github.com/tsuru/tsuru/types/permission"
@@ -34,31 +35,64 @@ func normalizeTimestamps(c *check.C, v []authTypes.TeamToken) []authTypes.TeamTo
 }
 
 func (s *S) TestTeamTokenList(c *check.C) {
-	teamToken1, err := servicemanager.TeamToken.Create(context.TODO(), authTypes.TeamTokenCreateArgs{
-		Team:    s.team.Name,
-		TokenID: "id1",
-	}, s.token)
+	ctx := context.Background()
+	driver, err := storage.GetCurrentDbDriver()
 	c.Assert(err, check.IsNil)
-	teamToken2, err := servicemanager.TeamToken.Create(context.TODO(), authTypes.TeamTokenCreateArgs{
-		Team:    s.team.Name,
-		TokenID: "id2",
-	}, s.token)
-	c.Assert(err, check.IsNil)
+	createdAt := time.Unix(1, 0).UTC()
+	// Spaces prevent these fixture values from serving as bearer credentials.
+	teamToken1 := authTypes.TeamToken{
+		Team:         s.team.Name,
+		TokenID:      "id1",
+		Token:        "fixture value one",
+		CreatedAt:    createdAt,
+		CreatorEmail: s.token.GetUserName(),
+	}
+	teamToken2 := authTypes.TeamToken{
+		Team:         "otherteam",
+		TokenID:      "id2",
+		Token:        "fixture value two",
+		CreatedAt:    createdAt,
+		CreatorEmail: s.token.GetUserName(),
+	}
+	c.Assert(driver.TeamTokenStorage.Insert(ctx, teamToken1), check.IsNil)
+	c.Assert(driver.TeamTokenStorage.Insert(ctx, teamToken2), check.IsNil)
+	teamReader := userWithPermission(c, permTypes.Permission{
+		Scheme:  permission.PermTeamTokenRead,
+		Context: permission.Context(permTypes.CtxTeam, s.team.Name),
+	})
+
+	for _, test := range []struct {
+		name     string
+		bearer   string
+		expected []authTypes.TeamToken
+	}{
+		{name: "global read", bearer: s.token.GetValue(), expected: []authTypes.TeamToken{teamToken1, teamToken2}},
+		{name: "team read", bearer: teamReader.GetValue(), expected: []authTypes.TeamToken{teamToken1}},
+	} {
+		request, err := http.NewRequest("GET", "/1.6/tokens", nil)
+		c.Assert(err, check.IsNil)
+		request.Header.Set("Authorization", "bearer "+test.bearer)
+		recorder := httptest.NewRecorder()
+		s.testServer.ServeHTTP(recorder, request)
+		c.Assert(recorder.Code, check.Equals, http.StatusOK, check.Commentf("%s", test.name))
+		var result []authTypes.TeamToken
+		c.Assert(json.Unmarshal(recorder.Body.Bytes(), &result), check.IsNil)
+		c.Assert(normalizeTimestamps(c, result), check.DeepEquals,
+			normalizeTimestamps(c, test.expected), check.Commentf("%s", test.name))
+	}
+}
+
+func (s *S) TestTeamTokenListWithoutReadPermission(c *check.C) {
+	caller := userWithPermission(c, permTypes.Permission{
+		Scheme:  permission.PermAppRead,
+		Context: permission.Context(permTypes.CtxApp, "myapp"),
+	})
 	request, err := http.NewRequest("GET", "/1.6/tokens", nil)
 	c.Assert(err, check.IsNil)
-	request.Header.Set("Authorization", "bearer "+s.token.GetValue())
+	request.Header.Set("Authorization", "bearer "+caller.GetValue())
 	recorder := httptest.NewRecorder()
 	s.testServer.ServeHTTP(recorder, request)
-	c.Assert(recorder.Code, check.Equals, http.StatusOK)
-	var result []authTypes.TeamToken
-	err = json.Unmarshal(recorder.Body.Bytes(), &result)
-	c.Assert(err, check.IsNil)
-	c.Assert(normalizeTimestamps(c, result), check.DeepEquals,
-		normalizeTimestamps(c, []authTypes.TeamToken{
-			teamToken1,
-			teamToken2,
-		}),
-	)
+	c.Assert(recorder.Code, check.Equals, http.StatusForbidden)
 }
 
 func (s *S) TestTeamTokenListEmpty(c *check.C) {
