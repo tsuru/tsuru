@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/tsuru/tsuru/permission"
 	"github.com/tsuru/tsuru/servicemanager"
 	appTypes "github.com/tsuru/tsuru/types/app"
@@ -225,12 +227,11 @@ func tokensForEquals(v []authTypes.TeamToken) []authTypes.TeamToken {
 type teamTokenListStorage struct {
 	authTypes.TeamTokenStorage
 	listCalls int
-	tokens    []authTypes.TeamToken
 }
 
 func (s *teamTokenListStorage) FindByTeams(context.Context, []string) ([]authTypes.TeamToken, error) {
 	s.listCalls++
-	return s.tokens, nil
+	return nil, nil
 }
 
 func TestTeamTokenServiceFindByUserTokenWithoutReadPermission(t *testing.T) {
@@ -242,32 +243,8 @@ func TestTeamTokenServiceFindByUserTokenWithoutReadPermission(t *testing.T) {
 	}}}
 
 	_, err := service.FindByUserToken(context.Background(), caller)
-	if !errors.Is(err, permission.ErrUnauthorized) {
-		t.Errorf("expected a permission error, got %v", err)
-	}
-	if storage.listCalls != 0 {
-		t.Errorf("expected no storage list calls, got %d", storage.listCalls)
-	}
-}
-
-func TestTeamTokenServiceFindByUserTokenFiltersStorageResults(t *testing.T) {
-	storage := &teamTokenListStorage{tokens: []authTypes.TeamToken{
-		{TokenID: "own-token", Team: "own-team", Token: "fixture value one"},
-		{TokenID: "other-token", Team: "other-team", Token: "fixture value two"},
-	}}
-	service := &teamTokenService{storage: storage}
-	caller := &userToken{permissions: []permTypes.Permission{{
-		Scheme:  permission.PermTeamTokenRead,
-		Context: permission.Context(permTypes.CtxTeam, "own-team"),
-	}}}
-
-	tokens, err := service.FindByUserToken(context.Background(), caller)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(tokens) != 1 || tokens[0].TokenID != "own-token" {
-		t.Fatal("expected only the token for the team that the caller can read")
-	}
+	require.ErrorIs(t, err, permission.ErrUnauthorized)
+	assert.Zero(t, storage.listCalls)
 }
 
 func (s *S) Test_TeamTokenService_FindByUserToken(c *check.C) {

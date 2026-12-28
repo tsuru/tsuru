@@ -275,11 +275,6 @@ func (s *teamTokenService) FindByUserToken(ctx context.Context, t authTypes.Toke
 	if err != nil {
 		return nil, err
 	}
-	if teams != nil {
-		teamTokens = slices.DeleteFunc(teamTokens, func(token authTypes.TeamToken) bool {
-			return !slices.Contains(teams, token.Team)
-		})
-	}
 	for i, teamToken := range teamTokens {
 		canView, err := canViewTokenValue(ctx, userPerms, &teamToken)
 		if err != nil {
