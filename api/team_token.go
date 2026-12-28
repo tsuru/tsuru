@@ -26,6 +26,7 @@ import (
 //	200: List tokens
 //	204: No content
 //	401: Unauthorized
+//	403: Forbidden
 func tokenList(w http.ResponseWriter, r *http.Request, t auth.Token) error {
 	ctx := r.Context()
 	tokens, err := servicemanager.TeamToken.FindByUserToken(ctx, t)

@@ -8,9 +8,12 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"testing"
 	"time"
 
 	"github.com/pkg/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/tsuru/tsuru/permission"
 	"github.com/tsuru/tsuru/servicemanager"
 	appTypes "github.com/tsuru/tsuru/types/app"
@@ -221,10 +224,37 @@ func tokensForEquals(v []authTypes.TeamToken) []authTypes.TeamToken {
 	return v
 }
 
+type teamTokenListStorage struct {
+	authTypes.TeamTokenStorage
+	listCalls int
+}
+
+func (s *teamTokenListStorage) FindByTeams(context.Context, []string) ([]authTypes.TeamToken, error) {
+	s.listCalls++
+	return nil, nil
+}
+
+func TestTeamTokenServiceFindByUserTokenWithoutReadPermission(t *testing.T) {
+	storage := &teamTokenListStorage{}
+	service := &teamTokenService{storage: storage}
+	caller := &userToken{permissions: []permTypes.Permission{{
+		Scheme:  permission.PermAppRead,
+		Context: permission.Context(permTypes.CtxApp, "myapp"),
+	}}}
+
+	_, err := service.FindByUserToken(context.Background(), caller)
+	require.ErrorIs(t, err, permission.ErrUnauthorized)
+	assert.Zero(t, storage.listCalls)
+}
+
 func (s *S) Test_TeamTokenService_FindByUserToken(c *check.C) {
 	ctx := context.TODO()
 	userToken := &userToken{
 		user: s.user,
+		permissions: []permTypes.Permission{{
+			Scheme:  permission.PermTeamTokenRead,
+			Context: permission.Context(permTypes.CtxTeam, s.team.Name),
+		}},
 	}
 	t1, err := servicemanager.TeamToken.Create(ctx, authTypes.TeamTokenCreateArgs{
 		Team:    s.team.Name,
@@ -262,6 +292,10 @@ func (s *S) Test_TeamTokenService_FindByUserToken_ValidatePermissions(c *check.C
 	userToken := &userToken{
 		user: s.user,
 		permissions: []permTypes.Permission{
+			{
+				Scheme:  permission.PermTeamTokenRead,
+				Context: permission.Context(permTypes.CtxTeam, s.team.Name),
+			},
 			{
 				Scheme:  permission.PermAppDeploy,
 				Context: permission.Context(permTypes.CtxApp, "myapp"),
@@ -305,6 +339,10 @@ func (s *S) Test_TeamTokenService_FindByUserToken_ValidatePermissions(c *check.C
 func (s *S) Test_TeamTokenService_FindByUserToken_Empty(c *check.C) {
 	userToken := &userToken{
 		user: s.user,
+		permissions: []permTypes.Permission{{
+			Scheme:  permission.PermTeamTokenRead,
+			Context: permission.Context(permTypes.CtxTeam, s.team.Name),
+		}},
 	}
 	teamTokens, err := servicemanager.TeamToken.FindByUserToken(context.TODO(), userToken)
 	c.Assert(err, check.IsNil)
