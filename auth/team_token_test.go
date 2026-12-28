@@ -225,11 +225,12 @@ func tokensForEquals(v []authTypes.TeamToken) []authTypes.TeamToken {
 type teamTokenListStorage struct {
 	authTypes.TeamTokenStorage
 	listCalls int
+	tokens    []authTypes.TeamToken
 }
 
 func (s *teamTokenListStorage) FindByTeams(context.Context, []string) ([]authTypes.TeamToken, error) {
 	s.listCalls++
-	return nil, nil
+	return s.tokens, nil
 }
 
 func TestTeamTokenServiceFindByUserTokenWithoutReadPermission(t *testing.T) {
@@ -246,6 +247,26 @@ func TestTeamTokenServiceFindByUserTokenWithoutReadPermission(t *testing.T) {
 	}
 	if storage.listCalls != 0 {
 		t.Errorf("expected no storage list calls, got %d", storage.listCalls)
+	}
+}
+
+func TestTeamTokenServiceFindByUserTokenFiltersStorageResults(t *testing.T) {
+	storage := &teamTokenListStorage{tokens: []authTypes.TeamToken{
+		{TokenID: "own-token", Team: "own-team", Token: "fixture value one"},
+		{TokenID: "other-token", Team: "other-team", Token: "fixture value two"},
+	}}
+	service := &teamTokenService{storage: storage}
+	caller := &userToken{permissions: []permTypes.Permission{{
+		Scheme:  permission.PermTeamTokenRead,
+		Context: permission.Context(permTypes.CtxTeam, "own-team"),
+	}}}
+
+	tokens, err := service.FindByUserToken(context.Background(), caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tokens) != 1 || tokens[0].TokenID != "own-token" {
+		t.Fatal("expected only the token for the team that the caller can read")
 	}
 }
 

@@ -1474,6 +1474,7 @@ handlers:
     200: List tokens
     204: No content
     401: Unauthorized
+    403: Forbidden
 - title: token info
   path: /tokens/{token_id}
   method: GET

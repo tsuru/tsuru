@@ -3928,7 +3928,7 @@ paths:
   /1.6/tokens:
     get:
       operationId: TeamTokensList
-      description: List team tokens.
+      description: List team tokens for teams that the caller has permission to read.
       produces:
       - application/json
       responses:
@@ -3943,6 +3943,10 @@ paths:
           description: No content.
         "401":
           description: Unauthorized.
+          schema:
+            $ref: "#/definitions/ErrorMessage"
+        "403":
+          description: The caller has no team.token.read permission.
           schema:
             $ref: "#/definitions/ErrorMessage"
       tags:

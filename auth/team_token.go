@@ -201,21 +201,6 @@ func (s *teamTokenService) FindByTokenID(ctx context.Context, tokenID string) (a
 	return *t, nil
 }
 
-func getTokenTeams(ctx context.Context, t Token) []string {
-	var teams []string
-	contexts := permission.ContextsForPermission(ctx, t, permission.PermTeamTokenRead, permTypes.CtxGlobal, permTypes.CtxTeam)
-	for _, ctx := range contexts {
-		if ctx.CtxType == permTypes.CtxGlobal {
-			teams = nil
-			break
-		}
-		if ctx.CtxType == permTypes.CtxTeam {
-			teams = append(teams, ctx.Value)
-		}
-	}
-	return teams
-}
-
 func (s *teamTokenService) Update(ctx context.Context, args authTypes.TeamTokenUpdateArgs, t authTypes.Token) (authTypes.TeamToken, error) {
 	token, err := s.storage.FindByTokenID(ctx, args.TokenID)
 	if err != nil {
@@ -270,13 +255,30 @@ func (s *teamTokenService) Info(ctx context.Context, tokenID string, t authTypes
 }
 
 func (s *teamTokenService) FindByUserToken(ctx context.Context, t authTypes.Token) ([]authTypes.TeamToken, error) {
-	teamTokens, err := s.storage.FindByTeams(ctx, getTokenTeams(ctx, t))
-	if err != nil {
-		return nil, err
-	}
 	userPerms, err := t.Permissions(ctx)
 	if err != nil {
 		return nil, err
+	}
+	contexts := permission.ContextsFromListForPermission(userPerms, permission.PermTeamTokenRead, permTypes.CtxGlobal, permTypes.CtxTeam)
+	if len(contexts) == 0 {
+		return nil, permission.ErrUnauthorized
+	}
+	teams := make([]string, 0, len(contexts))
+	for _, grant := range contexts {
+		if grant.CtxType == permTypes.CtxGlobal {
+			teams = nil
+			break
+		}
+		teams = append(teams, grant.Value)
+	}
+	teamTokens, err := s.storage.FindByTeams(ctx, teams)
+	if err != nil {
+		return nil, err
+	}
+	if teams != nil {
+		teamTokens = slices.DeleteFunc(teamTokens, func(token authTypes.TeamToken) bool {
+			return !slices.Contains(teams, token.Team)
+		})
 	}
 	for i, teamToken := range teamTokens {
 		canView, err := canViewTokenValue(ctx, userPerms, &teamToken)
@@ -304,6 +306,11 @@ func canUseRole(ctx context.Context, userPerms []permTypes.Permission, roleName,
 	return true, nil
 }
 
+// canViewTokenValue checks if the user has permission to view the token value.
+// It determines that based on the roles associated with the team token.
+// It iterates through each role in the team token and checks if the user has permission to use that role.
+// If the user lacks permission for any role, it returns false.
+// If the user has permission for all roles, it returns true.
 func canViewTokenValue(ctx context.Context, userPerms []permTypes.Permission, teamToken *authTypes.TeamToken) (bool, error) {
 	for _, roleInstance := range teamToken.Roles {
 		canUse, err := canUseRole(ctx, userPerms, roleInstance.Name, roleInstance.ContextValue)
