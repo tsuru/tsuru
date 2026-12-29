@@ -32,6 +32,7 @@ import (
 	eventTypes "github.com/tsuru/tsuru/types/event"
 	"github.com/tsuru/tsuru/types/job"
 	provisiontypes "github.com/tsuru/tsuru/types/provision"
+	"github.com/tsuru/tsuru/types/secret"
 )
 
 const (
@@ -789,6 +790,44 @@ func (s *S) TestBuild_BuildWithContainerImage(c *check.C) {
 	tsuruYaml, err := appVersion.TsuruYamlData()
 	c.Assert(err, check.IsNil)
 	c.Assert(tsuruYaml, check.DeepEquals, provisiontypes.TsuruYamlData{})
+}
+
+func (s *S) TestBuild_BuildFromSecretStorage(c *check.C) {
+	a, _, rollback := s.mock.DefaultReactions(c)
+	defer rollback()
+	s.mockService.Secret.Disabled = false
+	a.Env = map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV"}}
+	a.SecretStorage = &secret.Marker{Backend: "vault", Pruned: true}
+	err := s.mockService.Secret.Put(context.TODO(), "apps/myapp", secret.Values{"PRIV": "s3cret"})
+	c.Assert(err, check.IsNil)
+
+	var buildEnvs map[string]string
+	buildServiceAddress := setupBuildServer(s.t, &fakeBuildServer{
+		OnBuild: func(req *buildpb.BuildRequest, stream buildpb.Build_BuildServer) error {
+			buildEnvs = req.GetApp().GetEnvVars()
+			return stream.Send(&buildpb.BuildResponse{Data: &buildpb.BuildResponse_TsuruConfig{TsuruConfig: &buildpb.TsuruConfig{
+				ImageConfig: &buildpb.ContainerImageConfig{Cmd: []string{"/app.sh"}},
+			}}})
+		},
+	})
+	s.clusterClient.CustomData[buildServiceAddressKey] = buildServiceAddress
+
+	evt, err := event.New(context.TODO(), &event.Opts{
+		Target:  eventTypes.Target{Type: eventTypes.TargetTypeApp, Value: a.Name},
+		Kind:    permission.PermAppDeploy,
+		Owner:   s.token,
+		Allowed: event.Allowed(permission.PermAppDeploy),
+	})
+	c.Assert(err, check.IsNil)
+
+	_, err = s.b.Build(context.TODO(), a, evt, builder.BuildOpts{
+		ImageID: "registry.example/my-repository/my-app:v42",
+		Output:  &bytes.Buffer{},
+	})
+	c.Assert(err, check.IsNil)
+	c.Assert(buildEnvs["PRIV"], check.Equals, "s3cret")
+	// the original app keeps no value, so a save of it cannot leak one
+	c.Assert(a.Env["PRIV"].Value, check.Equals, "")
 }
 
 func (s *S) TestBuild_BuildWithContainerImageWithTsuruYamlProcessesHealthcheck(c *check.C) {

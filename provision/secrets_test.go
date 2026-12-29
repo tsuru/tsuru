@@ -37,6 +37,6 @@ func TestPrivateValuesInStorage(t *testing.T) {
 }
 
 func TestSecretPaths(t *testing.T) {
-	require.Equal(t, "apps/myapp", secretPath(kindApps, "myapp"))
-	require.Equal(t, "apps/myapp/services/mysql/db1", secretServicePath(kindApps, "myapp", "mysql", "db1"))
+	require.Equal(t, "apps/myapp", secretPath(secretKindApps, "myapp"))
+	require.Equal(t, "apps/myapp/services/mysql/db1", secretServicePath(secretKindApps, "myapp", "mysql", "db1"))
 }

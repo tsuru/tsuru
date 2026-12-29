@@ -31,8 +31,10 @@ func WebProcessDefaultPort() string {
 
 // ResolveAppSecrets returns the app with the values of its private
 // environment variables. Call it before any code that needs the values. When
-// the values are in the secret storage, the result is a copy, so the values
-// never reach the database through a save of the original app.
+// the values are in the secret storage, the result is a shallow copy with its
+// own Env and ServiceEnvs, so the values never reach the database through a
+// save of the original app. The other fields still point to the data of the
+// original app.
 func ResolveAppSecrets(ctx context.Context, app *appTypes.App) (*appTypes.App, error) {
 	fromStorage, err := privateValuesInStorage(servicemanager.Secret, app.SecretStorage)
 	if err != nil {
@@ -56,7 +58,7 @@ func ResolveAppSecrets(ctx context.Context, app *appTypes.App) (*appTypes.App, e
 // envWithSecrets returns a copy of the app envs with the values of the
 // private variables.
 func envWithSecrets(ctx context.Context, appName string, appEnvs map[string]bindTypes.EnvVar) (map[string]bindTypes.EnvVar, error) {
-	values, err := servicemanager.Secret.Get(ctx, secretPath(kindApps, appName))
+	values, err := servicemanager.Secret.Get(ctx, secretPath(secretKindApps, appName))
 	if err != nil {
 		return nil, errors.Wrapf(err, "unable to read the private variables of app %q from the secret storage", appName)
 	}
@@ -82,7 +84,7 @@ func serviceEnvsWithSecrets(ctx context.Context, appName string, serviceEnvs []b
 	// read each service instance that has a private variable, one time
 	valuesByPath := map[string]secret.Values{}
 	for _, e := range envs {
-		path := secretServicePath(kindApps, appName, e.ServiceName, e.InstanceName)
+		path := secretServicePath(secretKindApps, appName, e.ServiceName, e.InstanceName)
 		if _, ok := valuesByPath[path]; ok || e.Public {
 			continue
 		}
@@ -99,7 +101,7 @@ func serviceEnvsWithSecrets(ctx context.Context, appName string, serviceEnvs []b
 		if e.Public {
 			continue
 		}
-		value, err := secretValue(appName, valuesByPath[secretServicePath(kindApps, appName, e.ServiceName, e.InstanceName)], e.Name)
+		value, err := secretValue(appName, valuesByPath[secretServicePath(secretKindApps, appName, e.ServiceName, e.InstanceName)], e.Name)
 		if err != nil {
 			return nil, err
 		}
