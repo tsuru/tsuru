@@ -6514,10 +6514,10 @@ func (s *S) TestListCertificates(c *check.C) {
 	recorder := httptest.NewRecorder()
 	s.testServer.ServeHTTP(recorder, request)
 	c.Assert(recorder.Code, check.Equals, http.StatusOK)
-	certs := map[string]secret.Values{}
+	certs := map[string]map[string]string{}
 	err = json.Unmarshal(recorder.Body.Bytes(), &certs)
 	c.Assert(err, check.IsNil)
-	c.Assert(certs, check.DeepEquals, map[string]secret.Values{
+	c.Assert(certs, check.DeepEquals, map[string]map[string]string{
 		"fake-tls": {
 			"app.io":                  string(testCert),
 			"myapp.faketlsrouter.com": "<mock cert>",
@@ -6544,10 +6544,10 @@ func (s *S) TestListCertificatesLegacy(c *check.C) {
 	recorder := httptest.NewRecorder()
 	s.testServer.ServeHTTP(recorder, request)
 	c.Assert(recorder.Code, check.Equals, http.StatusOK)
-	certs := map[string]secret.Values{}
+	certs := map[string]map[string]string{}
 	err = json.Unmarshal(recorder.Body.Bytes(), &certs)
 	c.Assert(err, check.IsNil)
-	c.Assert(certs, check.DeepEquals, map[string]secret.Values{
+	c.Assert(certs, check.DeepEquals, map[string]map[string]string{
 		"fake-tls": {
 			"app.io":                  string(testCert),
 			"myapp.faketlsrouter.com": "<mock cert>",
