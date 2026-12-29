@@ -7,7 +7,6 @@ package pool
 import (
 	"context"
 	"reflect"
-	"testing"
 
 	"github.com/tsuru/tsuru/db/storagev2"
 	mongoBSON "go.mongodb.org/mongo-driver/bson"
