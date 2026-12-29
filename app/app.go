@@ -973,17 +973,17 @@ func KillUnit(ctx context.Context, app *appTypes.App, unitName string, force boo
 }
 
 // available returns true if at least one of N units is started or unreachable.
-func available(ctx context.Context, app *appTypes.App) bool {
+func available(ctx context.Context, app *appTypes.App) (bool, error) {
 	units, err := AppUnits(ctx, app)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, unit := range units {
 		if unit.Available() {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func findTeam(app *appTypes.App, team *authTypes.Team) (int, bool) {
@@ -1247,8 +1247,14 @@ func InstanceEnvs(app *appTypes.App, serviceName, instanceName string) map[strin
 // Run executes the command in app units, sourcing apprc before running the
 // command.
 func Run(ctx context.Context, app *appTypes.App, cmd string, w io.Writer, args provision.RunArgs) error {
-	if !args.Isolated && !available(ctx, app) {
-		return errors.New("App must be available to run non-isolated commands")
+	if !args.Isolated {
+		ok, err := available(ctx, app)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("App must be available to run non-isolated commands")
+		}
 	}
 	logWriter := LogWriter{AppName: app.Name, Source: "app-run"}
 	logWriter.Async()
@@ -2051,7 +2057,11 @@ func AddRouter(ctx context.Context, app *appTypes.App, appRouter appTypes.AppRou
 	}
 
 	// skip rebuild routes task if app has no units available
-	if available(ctx, app) {
+	ok, err := available(ctx, app)
+	if err != nil {
+		return err
+	}
+	if ok {
 		err = rebuild.RebuildRoutesInRouter(ctx, appRouter, rebuild.RebuildRoutesOpts{
 			App: app,
 		})
@@ -2095,14 +2105,18 @@ func UpdateRouter(ctx context.Context, app *appTypes.App, appRouter appTypes.App
 		return err
 	}
 
-	err = rebuild.RebuildRoutesInRouter(ctx, appRouter, rebuild.RebuildRoutesOpts{
-		App: app,
-	})
+	// skip rebuild routes task if app has no units available, like AddRouter
+	ok, err := available(ctx, app)
 	if err != nil {
 		return err
 	}
+	if !ok {
+		return nil
+	}
 
-	return nil
+	return rebuild.RebuildRoutesInRouter(ctx, appRouter, rebuild.RebuildRoutesOpts{
+		App: app,
+	})
 }
 
 func RemoveRouter(ctx context.Context, app *appTypes.App, name string) error {
