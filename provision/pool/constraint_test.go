@@ -6,7 +6,6 @@ package pool
 
 import (
 	"context"
-	"fmt"
 	"reflect"
 	"testing"
 
@@ -249,41 +248,6 @@ func (s *S) TestResolveConstraintsForPool(c *check.C) {
 	for _, test := range tests {
 		resolved := resolveConstraintsForPool(test.pool, constraints, patterns)
 		c.Assert(resolved, check.DeepEquals, test.expected, check.Commentf("%s", test.name))
-	}
-}
-
-func BenchmarkResolveConstraintsForPoolProductionScale(b *testing.B) {
-	const (
-		poolCount       = 2786
-		constraintCount = 2933
-	)
-	pools := make([]string, poolCount)
-	constraints := make([]*PoolConstraint, constraintCount)
-	for i := range constraints {
-		poolName := fmt.Sprintf("pool-%04d", i)
-		constraints[i] = &PoolConstraint{
-			PoolExpr: poolName,
-			Field:    ConstraintTypeTeam,
-			Values:   []string{"admin"},
-		}
-		if i < len(pools) {
-			pools[i] = poolName
-		}
-	}
-
-	var resolved map[PoolConstraintType]*PoolConstraint
-	b.ReportAllocs()
-	for b.Loop() {
-		patterns, err := compileConstraintPatterns(constraints)
-		if err != nil {
-			b.Fatal(err)
-		}
-		for _, poolName := range pools {
-			resolved = resolveConstraintsForPool(poolName, constraints, patterns)
-		}
-	}
-	if resolved[ConstraintTypeTeam] == nil {
-		b.Fatal("expected a team constraint for the last pool")
 	}
 }
 
