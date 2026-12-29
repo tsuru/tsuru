@@ -29,19 +29,19 @@ func privateValuesInStorage(storage secret.SecretStorage, marker *secret.Marker)
 	return false, nil
 }
 
-// kind is the first part of the path of an owner in the secret storage.
-type kind string
+// secretKind is the first part of the path of an owner in the secret storage.
+type secretKind string
 
-const kindApps kind = "apps"
+const secretKindApps secretKind = "apps"
 
 // secretPath returns the path of the private values of an owner. The storage
 // adds its own prefix.
-func secretPath(k kind, owner string) string {
-	return string(k) + "/" + owner
+func secretPath(kind secretKind, owner string) string {
+	return string(kind) + "/" + owner
 }
 
 // secretServicePath returns the path of the private values that a service
 // instance bind exports to an owner.
-func secretServicePath(k kind, owner, service, instance string) string {
-	return secretPath(k, owner) + "/services/" + service + "/" + instance
+func secretServicePath(kind secretKind, owner, service, instance string) string {
+	return secretPath(kind, owner) + "/services/" + service + "/" + instance
 }
