@@ -157,6 +157,99 @@ func (s *S) TestGetConstraintsForPool(c *check.C) {
 	}
 }
 
+func (s *S) TestCompileConstraintPatterns(c *check.C) {
+	tests := []struct {
+		expression string
+		matches    []string
+		rejects    []string
+	}{
+		{"", []string{""}, []string{"pool"}},
+		{"*", []string{"", "pool"}, nil},
+		{"pool**east", []string{"pooleast", "pool-prod-east"}, []string{"pool-west", "other-pool-east"}},
+		{`pool.[1](x)+\path`, []string{`pool.[1](x)+\path`}, []string{"pool1x", `pool.[1](x)+\paths`}},
+		{"пул*", []string{"пул", "пул-east"}, []string{"pool"}},
+	}
+	constraints := make([]*PoolConstraint, len(tests))
+	for i, test := range tests {
+		constraints[i] = &PoolConstraint{PoolExpr: test.expression}
+	}
+	patterns, err := compileConstraintPatterns(constraints)
+	c.Assert(err, check.IsNil)
+	c.Assert(patterns, check.HasLen, len(tests))
+	for i, test := range tests {
+		for _, value := range test.matches {
+			c.Assert(patterns[i].MatchString(value), check.Equals, true, check.Commentf("expression %q, value %q", test.expression, value))
+		}
+		for _, value := range test.rejects {
+			c.Assert(patterns[i].MatchString(value), check.Equals, false, check.Commentf("expression %q, value %q", test.expression, value))
+		}
+	}
+	patterns, err = compileConstraintPatterns(nil)
+	c.Assert(err, check.IsNil)
+	c.Assert(patterns, check.HasLen, 0)
+	patterns, err = compileConstraintPatterns([]*PoolConstraint{{PoolExpr: "\xff"}})
+	c.Assert(err, check.NotNil)
+	c.Assert(patterns, check.IsNil)
+}
+
+func (s *S) TestResolveConstraintsForPool(c *check.C) {
+	constraints := []*PoolConstraint{
+		{PoolExpr: "dev*", Field: ConstraintTypeRouter, Values: []string{"default-router"}},
+		{PoolExpr: "prod*", Field: ConstraintTypeRouter, Values: []string{"prod-router"}, Blacklist: true},
+		{PoolExpr: "prod-east", Field: ConstraintTypeRouter, Values: []string{"east-router"}},
+		{PoolExpr: "prod-east", Field: ConstraintTypeTeam, Values: []string{"east-team"}},
+		{PoolExpr: `pool\x`, Field: ConstraintTypeTeam, Values: []string{"escaped-team"}},
+		{PoolExpr: "pro*", Field: ConstraintTypeRouter, Values: []string{"fallback-router"}},
+	}
+	tests := []struct {
+		name     string
+		pool     string
+		expected map[PoolConstraintType]*PoolConstraint
+	}{
+		{
+			name: "exact expression takes precedence",
+			pool: "prod-east",
+			expected: map[PoolConstraintType]*PoolConstraint{
+				ConstraintTypeRouter: constraints[2],
+				ConstraintTypeTeam:   constraints[3],
+			},
+		},
+		{
+			name: "more specific wildcard and blacklist are preserved",
+			pool: "prod-west",
+			expected: map[PoolConstraintType]*PoolConstraint{
+				ConstraintTypeRouter: constraints[1],
+			},
+		},
+		{
+			name: "another wildcard is selected",
+			pool: "development",
+			expected: map[PoolConstraintType]*PoolConstraint{
+				ConstraintTypeRouter: constraints[0],
+			},
+		},
+		{
+			name: "escaped expression is matched literally",
+			pool: `pool\x`,
+			expected: map[PoolConstraintType]*PoolConstraint{
+				ConstraintTypeTeam: constraints[4],
+			},
+		},
+		{
+			name:     "no matching constraint",
+			pool:     "qa",
+			expected: map[PoolConstraintType]*PoolConstraint{},
+		},
+	}
+
+	patterns, err := compileConstraintPatterns(constraints)
+	c.Assert(err, check.IsNil)
+	for _, test := range tests {
+		resolved := resolveConstraintsForPool(test.pool, constraints, patterns)
+		c.Assert(resolved, check.DeepEquals, test.expected, check.Commentf("%s", test.name))
+	}
+}
+
 func (s *S) TestAppendPoolConstraint(c *check.C) {
 	err := SetPoolConstraint(context.TODO(), &PoolConstraint{PoolExpr: "*", Field: ConstraintTypeRouter, Values: []string{"router1"}, Blacklist: true})
 	c.Assert(err, check.IsNil)
