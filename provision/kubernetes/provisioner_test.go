@@ -37,6 +37,7 @@ import (
 	bindTypes "github.com/tsuru/tsuru/types/bind"
 	eventTypes "github.com/tsuru/tsuru/types/event"
 	provTypes "github.com/tsuru/tsuru/types/provision"
+	secretTypes "github.com/tsuru/tsuru/types/secret"
 	volumeTypes "github.com/tsuru/tsuru/types/volume"
 	check "gopkg.in/check.v1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -1704,6 +1705,35 @@ func (s *S) TestExecuteCommandNoUnits(c *check.C) {
 			},
 		},
 	}, account)
+}
+
+func (s *S) TestExecuteCommandIsolatedFromSecretStorage(c *check.C) {
+	a, _, rollback := s.mock.DefaultReactions(c)
+	defer rollback()
+	newSuccessfulVersion(c, a, map[string][]string{
+		"web": {"python", "myapp.py"},
+	})
+	s.mockService.Secret.Disabled = false
+	a.Env = map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV"}}
+	a.SecretStorage = &secretTypes.Marker{Backend: "vault", Pruned: true}
+	err := s.mockService.Secret.Put(context.TODO(), "apps/myapp", secretTypes.Values{"PRIV": "s3cret"})
+	require.NoError(s.t, err)
+	var podEnvs []apiv1.EnvVar
+	s.client.PrependReactor("create", "pods", func(action ktesting.Action) (bool, runtime.Object, error) {
+		pod := action.(ktesting.CreateAction).GetObject().(*apiv1.Pod)
+		podEnvs = pod.Spec.Containers[0].Env
+		return false, nil, nil
+	})
+	err = s.p.ExecuteCommand(context.TODO(), provision.ExecOptions{
+		App:    a,
+		Stdout: safe.NewBuffer(nil),
+		Stderr: safe.NewBuffer(nil),
+		Cmds:   []string{"mycmd"},
+	})
+	require.NoError(s.t, err)
+	require.Contains(s.t, podEnvs, apiv1.EnvVar{Name: "PRIV", Value: "s3cret"})
+	// the original app keeps no value, so a save of it cannot leak one
+	require.Equal(s.t, "", a.Env["PRIV"].Value)
 }
 
 func (s *S) TestExecuteCommandNoUnitsCheckPodRequirements(c *check.C) {

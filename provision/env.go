@@ -5,14 +5,20 @@
 package provision
 
 import (
+	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 
+	"github.com/pkg/errors"
 	"github.com/tsuru/config"
 	tsuruEnvs "github.com/tsuru/tsuru/envs"
+	"github.com/tsuru/tsuru/servicemanager"
 	appTypes "github.com/tsuru/tsuru/types/app"
 	bindTypes "github.com/tsuru/tsuru/types/bind"
+	"github.com/tsuru/tsuru/types/secret"
 )
 
 func WebProcessDefaultPort() string {
@@ -21,6 +27,96 @@ func WebProcessDefaultPort() string {
 		return "8888"
 	}
 	return fmt.Sprint(port)
+}
+
+// ResolveAppSecrets returns the app with the values of its private
+// environment variables. Call it before any code that needs the values. When
+// the values are in the secret storage, the result is a shallow copy with its
+// own Env and ServiceEnvs, so the values never reach the database through a
+// save of the original app. The other fields still point to the data of the
+// original app.
+func ResolveAppSecrets(ctx context.Context, app *appTypes.App) (*appTypes.App, error) {
+	fromStorage, err := privateValuesInStorage(servicemanager.Secret, app.SecretStorage)
+	if err != nil {
+		return nil, errors.Wrapf(err, "app %q", app.Name)
+	}
+	if !fromStorage {
+		return app, nil
+	}
+	appWithSecrets := *app
+	appWithSecrets.Env, err = envWithSecrets(ctx, app.Name, app.Env)
+	if err != nil {
+		return nil, err
+	}
+	appWithSecrets.ServiceEnvs, err = serviceEnvsWithSecrets(ctx, app.Name, app.ServiceEnvs)
+	if err != nil {
+		return nil, err
+	}
+	return &appWithSecrets, nil
+}
+
+// envWithSecrets returns a copy of the app envs with the values of the
+// private variables.
+func envWithSecrets(ctx context.Context, appName string, appEnvs map[string]bindTypes.EnvVar) (map[string]bindTypes.EnvVar, error) {
+	values, err := servicemanager.Secret.Get(ctx, secretPath(secretKindApps, appName))
+	if err != nil {
+		return nil, errors.Wrapf(err, "unable to read the private variables of app %q from the secret storage", appName)
+	}
+	envs := maps.Clone(appEnvs)
+	for name, e := range envs {
+		if e.Public {
+			continue
+		}
+		e.Value, err = secretValue(appName, values, e.Name)
+		if err != nil {
+			return nil, err
+		}
+		envs[name] = e
+	}
+	return envs, nil
+}
+
+// serviceEnvsWithSecrets returns a copy of the service envs of the app with
+// the values of the private variables.
+func serviceEnvsWithSecrets(ctx context.Context, appName string, serviceEnvs []bindTypes.ServiceEnvVar) ([]bindTypes.ServiceEnvVar, error) {
+	envs := slices.Clone(serviceEnvs)
+
+	// read each service instance that has a private variable, one time
+	valuesByPath := map[string]secret.Values{}
+	for _, e := range envs {
+		path := secretServicePath(secretKindApps, appName, e.ServiceName, e.InstanceName)
+		if _, ok := valuesByPath[path]; ok || e.Public {
+			continue
+		}
+		values, err := servicemanager.Secret.Get(ctx, path)
+		if err != nil {
+			return nil, errors.Wrapf(err, "unable to read the private variables of app %q from the secret storage", appName)
+		}
+		valuesByPath[path] = values
+	}
+
+	// fill the private variables
+	for i := range envs {
+		e := &envs[i]
+		if e.Public {
+			continue
+		}
+		value, err := secretValue(appName, valuesByPath[secretServicePath(secretKindApps, appName, e.ServiceName, e.InstanceName)], e.Name)
+		if err != nil {
+			return nil, err
+		}
+		e.Value = value
+	}
+	return envs, nil
+}
+
+func secretValue(appName string, values secret.Values, name string) (string, error) {
+	v, ok := values[name]
+	if !ok {
+		// an empty value here would reach the units as an empty secret
+		return "", errors.Errorf("private variable %q of app %q is not in the secret storage", name, appName)
+	}
+	return v, nil
 }
 
 // Envs returns a map representing the apps environment variables.
