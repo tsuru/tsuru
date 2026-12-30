@@ -6,6 +6,8 @@ package provision_test
 
 import (
 	"context"
+	"errors"
+	"sort"
 
 	"github.com/tsuru/config"
 	"github.com/tsuru/tsuru/app/version"
@@ -211,6 +213,105 @@ func (s *S) TestResolveAppSecretsReadsEachPrivateInstanceOnce(c *check.C) {
 	c.Assert(got.ServiceEnvs[1].Value, check.Equals, "p")
 	// one read for db1, and no read for the instance with only public variables
 	c.Assert(storage.gets, check.DeepEquals, []string{"apps/myapp", "apps/myapp/services/mysql/db1"})
+}
+
+// putSecretStorage records the paths that the code writes, and fails every
+// read or write when its error is set.
+type putSecretStorage struct {
+	secret.SecretStorage
+	puts   []string
+	getErr error
+	putErr error
+}
+
+func (s *putSecretStorage) Get(ctx context.Context, path string) (secret.Values, error) {
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
+	return s.SecretStorage.Get(ctx, path)
+}
+
+func (s *putSecretStorage) Put(ctx context.Context, path string, values secret.Values) error {
+	if s.putErr != nil {
+		return s.putErr
+	}
+	s.puts = append(s.puts, path)
+	return s.SecretStorage.Put(ctx, path, values)
+}
+
+func (s *S) TestStoreAppSecrets(c *check.C) {
+	ctx := context.TODO()
+	const appPath, db1Path, db2Path = "apps/myapp", "apps/myapp/services/mysql/db1", "apps/myapp/services/mysql/db2"
+	s.mockService.Secret.Disabled = false
+	// the app and db1 each have a variable that the app removed, db2 has none
+	err := s.mockService.Secret.Put(ctx, appPath, secret.Values{"PRIV": "old", "REMOVED": "x"})
+	c.Assert(err, check.IsNil)
+	err = s.mockService.Secret.Put(ctx, db1Path, secret.Values{"DB_PASS": "old", "REMOVED": "x"})
+	c.Assert(err, check.IsNil)
+	storage := &putSecretStorage{SecretStorage: s.mockService.Secret}
+	servicemanager.Secret = storage
+	a := &appTypes.App{
+		Name: "myapp",
+		Env: map[string]bindTypes.EnvVar{
+			"PRIV": {Name: "PRIV", Value: "s3cret"},
+			"PUB":  {Name: "PUB", Value: "pub", Public: true},
+		},
+		ServiceEnvs: []bindTypes.ServiceEnvVar{
+			{EnvVar: bindTypes.EnvVar{Name: "DB_PASS", Value: "one"}, ServiceName: "mysql", InstanceName: "db1"},
+			{EnvVar: bindTypes.EnvVar{Name: "DB_PASS", Value: "two"}, ServiceName: "mysql", InstanceName: "db2"},
+			{EnvVar: bindTypes.EnvVar{Name: "DB_HOST", Value: "host", Public: true}, ServiceName: "mysql", InstanceName: "db1"},
+		},
+	}
+	stored := func(path string) secret.Values {
+		values, getErr := s.mockService.Secret.Get(ctx, path)
+		c.Assert(getErr, check.IsNil)
+		return values
+	}
+
+	removeOld, err := provision.StoreAppSecrets(ctx, a)
+	c.Assert(err, check.IsNil)
+	c.Assert(a.SecretStorage, check.DeepEquals, &secret.Marker{})
+	// the removed variables stay until the database write succeeds
+	c.Assert(stored(appPath), check.DeepEquals, secret.Values{"PRIV": "s3cret", "REMOVED": "x"})
+	c.Assert(stored(db1Path), check.DeepEquals, secret.Values{"DB_PASS": "one", "REMOVED": "x"})
+	c.Assert(stored(db2Path), check.DeepEquals, secret.Values{"DB_PASS": "two"})
+
+	storage.puts = nil
+	err = removeOld(ctx)
+	c.Assert(err, check.IsNil)
+	c.Assert(stored(appPath), check.DeepEquals, secret.Values{"PRIV": "s3cret"})
+	c.Assert(stored(db1Path), check.DeepEquals, secret.Values{"DB_PASS": "one"})
+	c.Assert(stored(db2Path), check.DeepEquals, secret.Values{"DB_PASS": "two"})
+	// no write for db2, which had no removed variable
+	sort.Strings(storage.puts)
+	c.Assert(storage.puts, check.DeepEquals, []string{appPath, db1Path})
+}
+
+func (s *S) TestStoreAppSecretsErrors(c *check.C) {
+	ctx := context.TODO()
+	s.mockService.Secret.Disabled = false
+	err := s.mockService.Secret.Put(ctx, "apps/myapp", secret.Values{"REMOVED": "x"})
+	c.Assert(err, check.IsNil)
+	storage := &putSecretStorage{SecretStorage: s.mockService.Secret}
+	servicemanager.Secret = storage
+	a := &appTypes.App{Name: "myapp", Env: map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV", Value: "s3cret"}}}
+
+	storage.getErr = errors.New("storage down")
+	_, err = provision.StoreAppSecrets(ctx, a)
+	c.Assert(err, check.ErrorMatches, `unable to read the private variables of app "myapp" from the secret storage: storage down`)
+	c.Assert(a.SecretStorage, check.IsNil)
+
+	storage.getErr, storage.putErr = nil, errors.New("storage down")
+	_, err = provision.StoreAppSecrets(ctx, a)
+	c.Assert(err, check.ErrorMatches, `unable to write the private variables of app "myapp" to the secret storage: storage down`)
+	c.Assert(a.SecretStorage, check.IsNil)
+
+	storage.putErr = nil
+	removeOld, err := provision.StoreAppSecrets(ctx, a)
+	c.Assert(err, check.IsNil)
+	storage.putErr = errors.New("storage down")
+	err = removeOld(ctx)
+	c.Assert(err, check.ErrorMatches, `unable to write the private variables of app "myapp" to the secret storage: storage down`)
 }
 
 func (s *S) TestResolveJobSecretsFromDatabase(c *check.C) {
