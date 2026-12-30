@@ -89,16 +89,34 @@ func ResolveJobSecrets(ctx context.Context, job *jobTypes.Job) (*jobTypes.Job, e
 	return &jobWithSecrets, nil
 }
 
-// StoreAppSecrets writes the values of every private variable of the app to
-// the secret storage and sets the marker of the app. The app must hold the
-// values, so call ResolveAppSecrets first. When secrets:prune-mongodb is true,
-// it also removes the private values from the app, so that the caller saves
-// none in the database.
+// EnvField is a field of an app or a job that holds environment variables.
+type EnvField int
+
+const (
+	EnvsField EnvField = iota
+	ServiceEnvsField
+)
+
+// StoreAppSecrets writes the values of the private variables that the write
+// changes to the secret storage and sets the marker of the app. The first
+// write migrates the app, so it writes every path. A later write of the envs
+// writes only the app path, and a later bind writes only the paths of the
+// added service envs. The other paths can be out of date in this copy of the
+// app, so a later write leaves them. An unbind writes no path, because the
+// caller deletes the path of the instance.
+//
+// The app must hold the values, so call ResolveAppSecrets first. When
+// secrets:prune-mongodb is true, it also removes the private values from the
+// app, so that the caller saves none in the database.
 //
 // Call removeOld after the database write succeeds, or rollback if it fails,
 // see putSecrets.
-func StoreAppSecrets(ctx context.Context, app *appTypes.App) (removeOld func(context.Context) error, rollback func(context.Context), err error) {
-	removeOld, rollback, err = putSecrets(ctx, app.Name, appSecretValues(app))
+func StoreAppSecrets(ctx context.Context, app *appTypes.App, changed EnvField, added []bindTypes.ServiceEnvVar) (removeOld func(context.Context) error, rollback func(context.Context), err error) {
+	valuesByPath := appSecretValues(app)
+	if app.SecretStorage != nil {
+		keepChangedPaths(valuesByPath, app.Name, changed, added)
+	}
+	removeOld, rollback, err = putSecrets(ctx, app.Name, valuesByPath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -119,6 +137,22 @@ func StoreAppSecrets(ctx context.Context, app *appTypes.App) (removeOld func(con
 		}
 	}
 	return removeOld, rollback, nil
+}
+
+// keepChangedPaths removes from valuesByPath every path that the write does
+// not change. It keeps the app path when changed is the envs, and the paths of
+// the added service envs.
+func keepChangedPaths(valuesByPath map[string]secret.Values, appName string, changed EnvField, added []bindTypes.ServiceEnvVar) {
+	changedPaths := map[string]bool{}
+	if changed == EnvsField {
+		changedPaths[secretPath(secretKindApps, appName)] = true
+	}
+	for _, e := range added {
+		changedPaths[secretServicePath(secretKindApps, appName, e.ServiceName, e.InstanceName)] = true
+	}
+	maps.DeleteFunc(valuesByPath, func(path string, _ secret.Values) bool {
+		return !changedPaths[path]
+	})
 }
 
 // appSecretValues groups the private values of the app by storage path.

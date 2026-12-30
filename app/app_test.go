@@ -1309,6 +1309,69 @@ func (s *S) TestSetEnvsSecretStorageKeepsBindOfNewerCopy(c *check.C) {
 	c.Assert(dbApp.ServiceEnvs[0].Value, check.Equals, "localhost")
 }
 
+func (s *S) TestRemoveInstanceSecretStorageKeepsEnvOfNewerCopy(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	a := appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	dbApp, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = AddInstance(ctx, dbApp, bindTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+	// the unbind loads its copy of the app before the env write finishes
+	oldCopy, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	newCopy, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = SetEnvs(ctx, newCopy, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+	c.Assert(err, check.IsNil)
+
+	err = RemoveInstance(ctx, oldCopy, bindTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "instance"})
+	c.Assert(err, check.IsNil)
+	values, err := s.mockService.Secret.Get(ctx, "apps/myapp")
+	c.Assert(err, check.IsNil)
+	c.Assert(values["PRIV"], check.Equals, "s3cret")
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	_, err = provision.ResolveAppSecrets(ctx, dbApp)
+	c.Assert(err, check.IsNil)
+}
+
+func (s *S) TestRemoveInstanceSecretStoragePruneKeepsEnvOfNewerCopy(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	config.Set("secrets:prune-mongodb", true)
+	defer config.Unset("secrets:prune-mongodb")
+	a := appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	dbApp, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = AddInstance(ctx, dbApp, bindTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+	// the unbind loads its copy of the app before the env write finishes
+	oldCopy, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	newCopy, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = SetEnvs(ctx, newCopy, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+	c.Assert(err, check.IsNil)
+
+	err = RemoveInstance(ctx, oldCopy, bindTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "instance"})
+	c.Assert(err, check.IsNil)
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.Env["PRIV"].Name, check.Equals, "PRIV")
+	resolved, err := provision.ResolveAppSecrets(ctx, dbApp)
+	c.Assert(err, check.IsNil)
+	c.Assert(resolved.Env["PRIV"].Value, check.Equals, "s3cret")
+}
+
 func (s *S) TestSetEnvsSecretStoragePrune(c *check.C) {
 	ctx := context.Background()
 	s.mockService.Secret.Disabled = false
