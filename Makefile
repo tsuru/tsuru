@@ -33,7 +33,7 @@ _tsurud_dry:
 	./tsurud api --dry --config ./etc/tsuru.conf
 	rm -f tsurud
 
-test: _go_test _tsurud_dry
+test: _go_test test-integration-shards _tsurud_dry
 
 lint: metalint yamllint
 	misc/check-contributors.sh
@@ -56,9 +56,13 @@ endif
 	@yamlfmt --quiet --lint . \
 		|| ( echo "Please run 'make yamlfmt' to fix it (if a format error)" && exit 1 )
 
-race:
+race: test-integration-shards
 	go clean -testcache
 	go test -race `go list ./... | grep -v  github.com/tsuru/tsuru/integration`
+
+# Checks the integration test shards, it does not need a cluster.
+test-integration-shards:
+	go test -run '^TestShards$$' github.com/tsuru/tsuru/integration
 
 _install_api_doc:
 	@go install github.com/tsuru/tsuru-api-docs@v0.0.1

@@ -24,6 +24,16 @@ resources by setting the requires field.
 
 
 
+## Shards
+
+CI splits the flows in groups, defined in `shard_test.go`, and runs each group
+in a separate job. Every shard runs the setup flows first. Without
+`TSURU_INTEGRATION_shard` all flows run.
+
+A new flow goes in one of the groups of `shardFlows`, together with the flows
+providing what it needs. `make test-integration-shards` checks this and does not
+need a cluster.
+
 ## Environment Variables
 
 The following variables may be set to customize the integration testing, these are all prefixed with
@@ -33,6 +43,7 @@ TSURU_INTEGRATION_.
 
 - enabled - enables integration testing
 - maxconcurrency - test concurrency
+- shard - group of flows to run, in the `<index>/<total>` format, for instance `1/3`
 - verbose - test verbosity
 - examplesdir - path to the platforms examples
 - platforms - List of platforms to test. Defaults to all platforms available on https://github.com/tsuru/platforms

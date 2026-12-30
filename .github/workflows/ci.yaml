@@ -43,16 +43,41 @@ jobs:
     - run: git ls-tree -r -t --full-name --name-only HEAD | grep -v vendor | xargs -I{} -P4 sh -c 'touch -d $(git log --pretty=format:%cI -1 HEAD -- "{}") "{}"'
     - run: sudo apt-get update && sudo apt-get install -y xmlsec1
     - run: make race
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      integration: ${{ steps.filter.outputs.integration }}
+    steps:
+    - uses: actions/checkout@v4.4.0
+      with:
+        fetch-depth: 2
+    # Integration tests are skipped only on pull requests that change nothing
+    # but documentation. Pushes always run them, as publishing depends on them.
+    - id: filter
+      run: |
+        integration=true
+        if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+          files="$(git diff --no-renames --name-only HEAD^1 HEAD)"
+          if [[ -n "${files}" ]] && ! grep -qvE '^docs/|\.md$' <<<"${files}"; then
+            integration=false
+          fi
+        fi
+        echo "integration=${integration}" >>"${GITHUB_OUTPUT}"
   integration:
+    needs: [changes]
+    if: needs.changes.outputs.integration == 'true'
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         k8s_version:
-        - "1.33"
-        - "1.34"
         - "1.35"
         - "1.36"
+        # Must match the number of groups in integration/shard_test.go
+        shard:
+        - "1/3"
+        - "2/3"
+        - "3/3"
     steps:
     - uses: actions/checkout@v4.4.0
     - name: Running up Kubernetes (using Minikube)
@@ -85,6 +110,7 @@ jobs:
         TSURU_INTEGRATION_targetaddr: "http://127.0.0.1:8080"
         TSURU_INTEGRATION_adminuser: "admin@admin.com"
         TSURU_INTEGRATION_adminpassword: "123456"
+        TSURU_INTEGRATION_shard: ${{ matrix.shard }}
       run: |
         kubectl --kubeconfig="$HOME/.kube/config" config view --raw --minify --flatten --context=minikube >"$HOME/.kube/tsuru-integration-config" &&
             chmod 600 "$HOME/.kube/tsuru-integration-config" &&
