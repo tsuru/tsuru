@@ -36,6 +36,7 @@ import (
 	_ "github.com/tsuru/tsuru/storage/mongodb"
 	appTypes "github.com/tsuru/tsuru/types/app"
 	authTypes "github.com/tsuru/tsuru/types/auth"
+	bindTypes "github.com/tsuru/tsuru/types/bind"
 	eventTypes "github.com/tsuru/tsuru/types/event"
 	jobTypes "github.com/tsuru/tsuru/types/job"
 	permTypes "github.com/tsuru/tsuru/types/permission"
@@ -1103,6 +1104,64 @@ func (s *DeploySuite) TestDeployInfoByUserWithoutAccess(c *check.C) {
 	c.Assert(recorder.Code, check.Equals, http.StatusNotFound)
 	body := recorder.Body.String()
 	c.Assert(body, check.Equals, "Deploy not found.\n")
+}
+
+// newAppWithPrivateEnv creates an app that has the private variable PRIV, with
+// the secret storage enabled.
+func newAppWithPrivateEnv(c *check.C, storage *secret.MockSecretStorage, team *authTypes.Team, user *auth.User) *appTypes.App {
+	storage.Disabled = false
+	a := appTypes.App{Name: "otherapp", Platform: "python", Router: "fake", TeamOwner: team.Name}
+	err := app.CreateApp(context.TODO(), &a, user)
+	c.Assert(err, check.IsNil)
+	dbApp, err := app.GetByName(context.TODO(), a.Name)
+	c.Assert(err, check.IsNil)
+	err = app.SetEnvs(context.TODO(), dbApp, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+	c.Assert(err, check.IsNil)
+	return dbApp
+}
+
+// eventWithoutPrivateValue describes the event of the kind that persists the
+// app of newAppWithPrivateEnv with the mask in place of the value of PRIV.
+func eventWithoutPrivateValue(a *appTypes.App, owner, kind string) eventtest.EventDesc {
+	return eventtest.EventDesc{
+		Target:          appTarget(a.Name),
+		Owner:           owner,
+		Kind:            kind,
+		StartCustomData: map[string]any{"app.name": a.Name, "app.env.PRIV.value": app.SuppressedEnv},
+	}
+}
+
+func (s *DeploySuite) serveDeployOfAppWithPrivateEnv(c *check.C, path, body string, withVersion bool) {
+	s.builder.OnBuild = func(app *appTypes.App, evt *event.Event, opts builder.BuildOpts) (appTypes.AppVersion, error) {
+		return newAppVersion(c, app), nil
+	}
+	a := newAppWithPrivateEnv(c, s.mockService.Secret, s.team, s.user)
+	if withVersion {
+		version := newSuccessfulAppVersion(c, a)
+		image, err := version.BaseImageName()
+		c.Assert(err, check.IsNil)
+		body += "&image=" + url.QueryEscape(image)
+	}
+	request, err := http.NewRequest("POST", "/apps/otherapp"+path, strings.NewReader(body))
+	c.Assert(err, check.IsNil)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Authorization", "bearer "+s.token.GetValue())
+	recorder := httptest.NewRecorder()
+	RunServer(true).ServeHTTP(recorder, request)
+	c.Assert(recorder.Code, check.Equals, http.StatusOK, check.Commentf(recorder.Body.String()))
+	c.Assert(eventWithoutPrivateValue(a, s.token.GetUserName(), "app.deploy"), eventtest.HasEvent)
+}
+
+func (s *DeploySuite) TestDeployEventHasNoPrivateValue(c *check.C) {
+	s.serveDeployOfAppWithPrivateEnv(c, "/deploy", "archive-url=http://something.tar.gz&user=fulano", false)
+}
+
+func (s *DeploySuite) TestDeployRollbackEventHasNoPrivateValue(c *check.C) {
+	s.serveDeployOfAppWithPrivateEnv(c, "/deploy/rollback", "origin=rollback", true)
+}
+
+func (s *DeploySuite) TestDeployRebuildEventHasNoPrivateValue(c *check.C) {
+	s.serveDeployOfAppWithPrivateEnv(c, "/deploy/rebuild", "origin=rebuild", false)
 }
 
 func (s *DeploySuite) TestDeployRollbackHandler(c *check.C) {
