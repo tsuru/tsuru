@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/hashicorp/vault/api/auth/kubernetes"
 	"github.com/tsuru/config"
 	"github.com/tsuru/tsuru/log"
+	tsuruNet "github.com/tsuru/tsuru/net"
 	"github.com/tsuru/tsuru/types/secret"
 )
 
@@ -34,7 +36,15 @@ func New(ctx context.Context) (secret.SecretStorage, error) {
 	}
 	if address, _ := config.GetString("secrets:vault:address"); address != "" {
 		cfg.Address = address
+	} else if os.Getenv(vaultapi.EnvVaultAddress) == "" {
+		// without this, the client uses its default address, on localhost
+		return nil, errors.New("secrets:storage is vault, but neither secrets:vault:address nor VAULT_ADDR is set")
 	}
+	if os.Getenv(vaultapi.EnvVaultClientTimeout) == "" {
+		// the default of the client, 60 seconds, holds a deploy too long before the fallback
+		cfg.Timeout = 10 * time.Second
+	}
+	cfg.HttpClient.Transport = tsuruNet.OtelTransport(cfg.HttpClient.Transport)
 	// NewClient reads VAULT_TOKEN
 	client, err := vaultapi.NewClient(cfg)
 	if err != nil {
@@ -51,8 +61,12 @@ func New(ctx context.Context) (secret.SecretStorage, error) {
 		if role == "" {
 			return nil, errors.New("secrets:vault:auth:method is kubernetes, but secrets:vault:auth:role is not set")
 		}
+		authMount, _ := config.GetString("secrets:vault:auth:mount")
+		if authMount == "" {
+			authMount = "kubernetes"
+		}
 		keepLoggedIn(ctx, client, loginRetryInterval, func() (vaultapi.AuthMethod, error) {
-			return kubernetes.NewKubernetesAuth(role)
+			return kubernetes.NewKubernetesAuth(role, kubernetes.WithMountPath(authMount))
 		})
 	default:
 		return nil, fmt.Errorf("unknown vault auth method %q in secrets:vault:auth:method, the options are: kubernetes, token", method)
@@ -74,7 +88,10 @@ const loginRetryInterval = 10 * time.Second
 // tsurud. It retries after the wait of retry, and until a login works, only
 // the operations on secrets fail. The background work ends when ctx is done.
 func keepLoggedIn(ctx context.Context, client *vaultapi.Client, retry time.Duration, newAuth func() (vaultapi.AuthMethod, error)) {
-	token, err := login(ctx, client, newAuth)
+	// a Vault that does not answer must not hold the startup of tsurud
+	firstLogin, cancel := context.WithTimeout(ctx, 10*time.Second)
+	token, err := login(firstLogin, client, newAuth)
+	cancel()
 	go func() {
 		for ctx.Err() == nil {
 			if err == nil {

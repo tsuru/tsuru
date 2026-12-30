@@ -30,6 +30,7 @@ func TestSecretServiceDefaultIsNoop(t *testing.T) {
 
 func TestSecretServiceVault(t *testing.T) {
 	t.Setenv("VAULT_TOKEN", "root")
+	t.Setenv("VAULT_ADDR", "http://127.0.0.1:1")
 	for key, value := range map[string]any{"secrets:storage": "vault", "secrets:vault:auth:method": "token"} {
 		config.Set(key, value)
 		defer config.Unset(key)

@@ -219,8 +219,7 @@ func TestNewTokenAuthWithoutToken(t *testing.T) {
 func TestNewKubernetesAuth(t *testing.T) {
 	newFakeVault(t, "secret")
 	setConfig(t, map[string]any{"secrets:vault:auth:method": "kubernetes"})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	// the role is required
 	if _, err := New(ctx); err == nil || !strings.Contains(err.Error(), "secrets:vault:auth:role is not set") {
