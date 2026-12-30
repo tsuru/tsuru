@@ -36,7 +36,8 @@ func (s *S) TestResolveAppSecretsWithFallback(c *check.C) {
 	c.Assert(err, check.IsNil)
 	c.Assert(got.SecretStorage.Unresolved, check.Equals, true)
 	c.Assert(a.SecretStorage.Unresolved, check.Equals, false)
-	c.Assert(out.String(), check.Matches, "(?s).*WARNING: the secret storage is unavailable.*")
+	// the warning shows the error of the storage
+	c.Assert(out.String(), check.Matches, `(?s).*WARNING: the secret storage is unavailable: unable to read the private variables of app "myapp" from the secret storage: vault is down\..*`)
 
 	// a canceled request is not a failure of the storage
 	canceled, cancel := context.WithCancel(context.TODO())
