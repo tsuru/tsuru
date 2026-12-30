@@ -37,18 +37,35 @@ func (s *S) TestResolveAppSecretsWithFallback(c *check.C) {
 	c.Assert(got.SecretStorage.Unresolved, check.Equals, true)
 	c.Assert(a.SecretStorage.Unresolved, check.Equals, false)
 	c.Assert(out.String(), check.Matches, "(?s).*WARNING: the secret storage is unavailable.*")
+
+	// a canceled request is not a failure of the storage
+	canceled, cancel := context.WithCancel(context.TODO())
+	cancel()
+	_, err = provision.ResolveAppSecretsWithFallback(canceled, a, &out)
+	c.Assert(err, check.ErrorMatches, `unable to read the private variables of app "myapp" from the secret storage: vault is down`)
 }
 
 func (s *S) TestResolveJobSecretsWithFallback(c *check.C) {
 	s.mockService.Secret.Disabled = false
-	s.mockService.Secret.GetErr = errors.New("vault is down")
 	j := &jobTypes.Job{
 		Name:          "myjob",
 		Spec:          jobTypes.JobSpec{Envs: []bindTypes.EnvVar{{Name: "PRIV"}}},
 		SecretStorage: &secret.Marker{Backend: "vault", Pruned: true},
 	}
+
+	// a variable that the storage lacks is not a failure of Get
+	_, err := provision.ResolveJobSecretsWithFallback(context.TODO(), j, nil)
+	c.Assert(err, check.ErrorMatches, `private variable "PRIV" of job "myjob" is not in the secret storage`)
+
+	s.mockService.Secret.GetErr = errors.New("vault is down")
 	got, err := provision.ResolveJobSecretsWithFallback(context.TODO(), j, nil)
 	c.Assert(err, check.IsNil)
 	c.Assert(got.SecretStorage.Unresolved, check.Equals, true)
 	c.Assert(j.SecretStorage.Unresolved, check.Equals, false)
+
+	// a canceled request is not a failure of the storage
+	canceled, cancel := context.WithCancel(context.TODO())
+	cancel()
+	_, err = provision.ResolveJobSecretsWithFallback(canceled, j, nil)
+	c.Assert(err, check.ErrorMatches, `unable to read the private variables of job "myjob" from the secret storage: vault is down`)
 }

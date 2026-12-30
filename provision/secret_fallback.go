@@ -30,7 +30,8 @@ var secretFallbacks = promauto.NewCounterVec(prometheus.CounterOpts{
 // warns on w and returns a copy of the app with SecretStorage.Unresolved set.
 func ResolveAppSecretsWithFallback(ctx context.Context, app *appTypes.App, w io.Writer) (*appTypes.App, error) {
 	result, err := ResolveAppSecrets(ctx, app)
-	if !errors.As(err, new(storageGetError)) {
+	// a canceled request is not a failure of the storage
+	if !errors.As(err, new(storageGetError)) || ctx.Err() != nil {
 		return result, err
 	}
 	unresolved := *app
@@ -42,7 +43,8 @@ func ResolveAppSecretsWithFallback(ctx context.Context, app *appTypes.App, w io.
 // ResolveAppSecretsWithFallback does for an app.
 func ResolveJobSecretsWithFallback(ctx context.Context, job *jobTypes.Job, w io.Writer) (*jobTypes.Job, error) {
 	result, err := ResolveJobSecrets(ctx, job)
-	if !errors.As(err, new(storageGetError)) {
+	// a canceled request is not a failure of the storage
+	if !errors.As(err, new(storageGetError)) || ctx.Err() != nil {
 		return result, err
 	}
 	unresolved := *job
