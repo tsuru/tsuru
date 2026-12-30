@@ -3468,7 +3468,10 @@ func (s *S) TestSetEnvTsuruInternalEnvorimentVariableInApp(c *check.C) {
 	c.Assert(recorder.Code, check.Equals, http.StatusBadRequest)
 }
 
-func (s *S) TestSetEnvSecretStoragePruneKeepsBindThatHeldTheLock(c *check.C) {
+// serveWhileBindHoldsTheLock sends the request while a bind holds the lock of
+// a new app, with secrets:prune-mongodb. The bind adds a service env and then
+// releases the lock. It returns the app as the database has it at the end.
+func (s *S) serveWhileBindHoldsTheLock(c *check.C, method, path, body string) *appTypes.App {
 	ctx := context.TODO()
 	s.mockService.Secret.Disabled = false
 	config.Set("secrets:prune-mongodb", true)
@@ -3486,9 +3489,7 @@ func (s *S) TestSetEnvSecretStoragePruneKeepsBindThatHeldTheLock(c *check.C) {
 	})
 	c.Assert(err, check.IsNil)
 
-	v, err := form.EncodeToValues(&apiTypes.Envs{Envs: []apiTypes.Env{{Name: "MY_VAR", Value: "1"}}, NoRestart: true})
-	c.Assert(err, check.IsNil)
-	request, err := http.NewRequest("POST", fmt.Sprintf("/apps/%s/env", a.Name), strings.NewReader(v.Encode()))
+	request, err := http.NewRequest(method, path, strings.NewReader(body))
 	c.Assert(err, check.IsNil)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Authorization", "bearer "+s.token.GetValue())
@@ -3498,7 +3499,7 @@ func (s *S) TestSetEnvSecretStoragePruneKeepsBindThatHeldTheLock(c *check.C) {
 		defer close(done)
 		s.testServer.ServeHTTP(recorder, request)
 	}()
-	// the env write loads the app and then waits for the lock
+	// the handler loads the app and then waits for the lock
 	time.Sleep(500 * time.Millisecond)
 
 	bound, err := app.GetByName(ctx, a.Name)
@@ -3513,7 +3514,25 @@ func (s *S) TestSetEnvSecretStoragePruneKeepsBindThatHeldTheLock(c *check.C) {
 	c.Assert(recorder.Code, check.Equals, http.StatusOK)
 	dbApp, err := app.GetByName(ctx, a.Name)
 	c.Assert(err, check.IsNil)
+	return dbApp
+}
+
+func (s *S) TestSetEnvSecretStoragePruneKeepsBindThatHeldTheLock(c *check.C) {
+	v, err := form.EncodeToValues(&apiTypes.Envs{Envs: []apiTypes.Env{{Name: "MY_VAR", Value: "1"}}, NoRestart: true})
+	c.Assert(err, check.IsNil)
+	dbApp := s.serveWhileBindHoldsTheLock(c, "POST", "/apps/black-dog/env", v.Encode())
 	c.Assert(dbApp.Env["MY_VAR"].Value, check.Equals, "1")
+	c.Assert(dbApp.ServiceEnvs, check.HasLen, 1)
+}
+
+func (s *S) TestUnsetEnvSecretStoragePruneKeepsBindThatHeldTheLock(c *check.C) {
+	dbApp := s.serveWhileBindHoldsTheLock(c, "DELETE", "/apps/black-dog/env?noRestart=true&env=MY_VAR", "")
+	c.Assert(dbApp.ServiceEnvs, check.HasLen, 1)
+}
+
+func (s *S) TestUpdateAppKeepsBindThatHeldTheLock(c *check.C) {
+	dbApp := s.serveWhileBindHoldsTheLock(c, "PUT", "/apps/black-dog", "description=my app description&noRestart=true")
+	c.Assert(dbApp.Description, check.Equals, "my app description")
 	c.Assert(dbApp.ServiceEnvs, check.HasLen, 1)
 }
 
