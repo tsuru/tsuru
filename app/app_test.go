@@ -115,6 +115,37 @@ func (s *S) TestDelete(c *check.C) {
 	c.Assert(appVersion.Versions, check.DeepEquals, map[int]appTypes.AppVersionInfo{})
 }
 
+func (s *S) TestDeleteSecretStorage(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	a := appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	app, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = SetEnvs(ctx, app, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+	c.Assert(err, check.IsNil)
+	err = AddInstance(ctx, app, bindTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+	evt, err := event.New(ctx, &event.Opts{
+		Target:   eventTypes.Target{Type: "app", Value: a.Name},
+		Kind:     permission.PermAppDelete,
+		RawOwner: eventTypes.Owner{Type: eventTypes.OwnerTypeUser, Name: s.user.Email},
+		Allowed:  event.Allowed(permission.PermApp),
+	})
+	c.Assert(err, check.IsNil)
+
+	err = Delete(ctx, app, evt, "")
+	c.Assert(err, check.IsNil)
+	for _, path := range []string{"apps/myapp", "apps/myapp/services/service/instance"} {
+		values, err := s.mockService.Secret.Get(ctx, path)
+		c.Assert(err, check.IsNil)
+		c.Assert(values, check.HasLen, 0, check.Commentf("path %s", path))
+	}
+}
+
 func (s *S) TestDeleteVersion(c *check.C) {
 	a := appTypes.App{
 		Name:      "ritual",
