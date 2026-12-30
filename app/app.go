@@ -1571,10 +1571,11 @@ func saveAppEnvs(ctx context.Context, app *appTypes.App) error {
 	set := mongoBSON.M{"env": app.Env}
 	update := mongoBSON.M{"$set": set}
 	removeOld := func(context.Context) error { return nil }
+	rollback := func(context.Context) {}
 	if servicemanager.Secret.Enabled() {
 		wasPruned := app.SecretStorage != nil && app.SecretStorage.Pruned
 		var err error
-		removeOld, err = provision.StoreAppSecrets(ctx, app)
+		removeOld, rollback, err = provision.StoreAppSecrets(ctx, app)
 		if err != nil {
 			return err
 		}
@@ -1593,10 +1594,13 @@ func saveAppEnvs(ctx context.Context, app *appTypes.App) error {
 	}
 	collection, err := storagev2.AppsCollection()
 	if err != nil {
+		rollback(ctx)
 		return err
 	}
 	_, err = collection.UpdateOne(ctx, mongoBSON.M{"name": app.Name}, update)
 	if err != nil {
+		// the storage must not keep a value that the database refused
+		rollback(ctx)
 		return err
 	}
 	// The envs are saved. An old variable left in the storage does no harm,

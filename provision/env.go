@@ -15,6 +15,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/tsuru/config"
 	tsuruEnvs "github.com/tsuru/tsuru/envs"
+	"github.com/tsuru/tsuru/log"
 	"github.com/tsuru/tsuru/servicemanager"
 	appTypes "github.com/tsuru/tsuru/types/app"
 	bindTypes "github.com/tsuru/tsuru/types/bind"
@@ -94,11 +95,12 @@ func ResolveJobSecrets(ctx context.Context, job *jobTypes.Job) (*jobTypes.Job, e
 // it also removes the private values from the app, so that the caller saves
 // none in the database.
 //
-// Call the returned function after the database write, see putSecrets.
-func StoreAppSecrets(ctx context.Context, app *appTypes.App) (func(context.Context) error, error) {
-	removeOld, err := putSecrets(ctx, app.Name, appSecretValues(app))
+// Call removeOld after the database write succeeds, or rollback if it fails,
+// see putSecrets.
+func StoreAppSecrets(ctx context.Context, app *appTypes.App) (removeOld func(context.Context) error, rollback func(context.Context), err error) {
+	removeOld, rollback, err = putSecrets(ctx, app.Name, appSecretValues(app))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	backend, _ := config.GetString("secrets:storage")
 	prune, _ := config.GetBool("secrets:prune-mongodb")
@@ -116,7 +118,7 @@ func StoreAppSecrets(ctx context.Context, app *appTypes.App) (func(context.Conte
 			}
 		}
 	}
-	return removeOld, nil
+	return removeOld, rollback, nil
 }
 
 // appSecretValues groups the private values of the app by storage path.
@@ -146,14 +148,25 @@ func appSecretValues(app *appTypes.App) map[string]secret.Values {
 // the app removed. If the database write fails after it, the database still
 // names those variables, and the storage still has them.
 //
-// The returned function removes the old variables. Call it after the database
-// write succeeds.
-func putSecrets(ctx context.Context, appName string, valuesByPath map[string]secret.Values) (func(context.Context) error, error) {
+// removeOld removes the old variables. Call it after the database write
+// succeeds. rollback writes back the values that the paths had before. Call it
+// if the database write fails, so that a failed write does not change a value.
+// It can only log an error, because the write already failed.
+func putSecrets(ctx context.Context, appName string, valuesByPath map[string]secret.Values) (removeOld func(context.Context) error, rollback func(context.Context), err error) {
 	pathsWithOld := map[string]secret.Values{}
+	previous := map[string]secret.Values{}
+	rollback = func(ctx context.Context) {
+		for path, values := range previous {
+			if err := servicemanager.Secret.Put(ctx, path, values); err != nil {
+				log.Errorf("[rollback-secrets: %s] unable to restore %q in the secret storage: %s", appName, path, err)
+			}
+		}
+	}
 	for path, values := range valuesByPath {
 		current, err := servicemanager.Secret.Get(ctx, path)
 		if err != nil {
-			return nil, errors.Wrapf(err, "unable to read the private variables of app %q from the secret storage", appName)
+			rollback(ctx)
+			return nil, nil, errors.Wrapf(err, "unable to read the private variables of app %q from the secret storage", appName)
 		}
 		merged := secret.Values{}
 		maps.Copy(merged, current)
@@ -163,10 +176,12 @@ func putSecrets(ctx context.Context, appName string, valuesByPath map[string]sec
 		}
 		err = servicemanager.Secret.Put(ctx, path, merged)
 		if err != nil {
-			return nil, errors.Wrapf(err, "unable to write the private variables of app %q to the secret storage", appName)
+			rollback(ctx)
+			return nil, nil, errors.Wrapf(err, "unable to write the private variables of app %q to the secret storage", appName)
 		}
+		previous[path] = current
 	}
-	removeOld := func(ctx context.Context) error {
+	removeOld = func(ctx context.Context) error {
 		for path, values := range pathsWithOld {
 			err := servicemanager.Secret.Put(ctx, path, values)
 			if err != nil {
@@ -175,7 +190,7 @@ func putSecrets(ctx context.Context, appName string, valuesByPath map[string]sec
 		}
 		return nil
 	}
-	return removeOld, nil
+	return removeOld, rollback, nil
 }
 
 // envWithSecrets returns a copy of the app envs with the values of the

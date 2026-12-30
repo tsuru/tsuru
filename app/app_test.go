@@ -1400,6 +1400,30 @@ func (s *S) TestSetEnvsSecretStorageDisabledAfterMigration(c *check.C) {
 	c.Assert(err, check.ErrorMatches, `.*secret storage "vault", which is not configured`)
 }
 
+func (s *S) TestSetEnvsSecretStorageRollsBackWhenDatabaseFails(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	a := appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	dbApp, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = SetEnvs(ctx, dbApp, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "old"}}})
+	c.Assert(err, check.IsNil)
+
+	// the mock storage ignores the context, so only the database write fails
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = SetEnvs(canceled, dbApp, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "new"}}})
+	c.Assert(err, check.NotNil)
+
+	values, err := s.mockService.Secret.Get(ctx, "apps/myapp")
+	c.Assert(err, check.IsNil)
+	c.Assert(values["PRIV"], check.Equals, "old")
+}
+
 func (s *S) TestEnvWriteRepairsValueMissingInSecretStorage(c *check.C) {
 	ctx := context.Background()
 	s.mockService.Secret.Disabled = false

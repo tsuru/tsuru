@@ -5,6 +5,7 @@
 package provision_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"github.com/tsuru/config"
 	"github.com/tsuru/tsuru/app/version"
 	"github.com/tsuru/tsuru/db/storagev2"
+	"github.com/tsuru/tsuru/log"
 	"github.com/tsuru/tsuru/provision"
 	"github.com/tsuru/tsuru/provision/provisiontest"
 	"github.com/tsuru/tsuru/servicemanager"
@@ -215,13 +217,16 @@ func (s *S) TestResolveAppSecretsReadsEachPrivateInstanceOnce(c *check.C) {
 	c.Assert(storage.gets, check.DeepEquals, []string{"apps/myapp", "apps/myapp/services/mysql/db1"})
 }
 
-// putSecretStorage records the paths that the code writes, and fails every
-// read or write when its error is set.
+// putSecretStorage records the paths that the code writes. It fails every
+// read or write when its error is set, and it fails the write number
+// failPutCall one time.
 type putSecretStorage struct {
 	secret.SecretStorage
-	puts   []string
-	getErr error
-	putErr error
+	puts        []string
+	getErr      error
+	putErr      error
+	putCalls    int
+	failPutCall int
 }
 
 func (s *putSecretStorage) Get(ctx context.Context, path string) (secret.Values, error) {
@@ -232,6 +237,10 @@ func (s *putSecretStorage) Get(ctx context.Context, path string) (secret.Values,
 }
 
 func (s *putSecretStorage) Put(ctx context.Context, path string, values secret.Values) error {
+	s.putCalls++
+	if s.putCalls == s.failPutCall {
+		return errors.New("storage down")
+	}
 	if s.putErr != nil {
 		return s.putErr
 	}
@@ -268,7 +277,7 @@ func (s *S) TestStoreAppSecrets(c *check.C) {
 		return values
 	}
 
-	removeOld, err := provision.StoreAppSecrets(ctx, a)
+	removeOld, _, err := provision.StoreAppSecrets(ctx, a)
 	c.Assert(err, check.IsNil)
 	c.Assert(a.SecretStorage, check.DeepEquals, &secret.Marker{})
 	// the removed variables stay until the database write succeeds
@@ -287,6 +296,59 @@ func (s *S) TestStoreAppSecrets(c *check.C) {
 	c.Assert(storage.puts, check.DeepEquals, []string{appPath, db1Path})
 }
 
+func (s *S) TestStoreAppSecretsRollback(c *check.C) {
+	ctx := context.TODO()
+	const appPath, dbPath = "apps/myapp", "apps/myapp/services/mysql/db1"
+	s.mockService.Secret.Disabled = false
+	err := s.mockService.Secret.Put(ctx, appPath, secret.Values{"PRIV": "old"})
+	c.Assert(err, check.IsNil)
+	err = s.mockService.Secret.Put(ctx, dbPath, secret.Values{"DB_PASS": "old"})
+	c.Assert(err, check.IsNil)
+	newApp := func() *appTypes.App {
+		return &appTypes.App{
+			Name: "myapp",
+			Env:  map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV", Value: "new"}},
+			ServiceEnvs: []bindTypes.ServiceEnvVar{
+				{EnvVar: bindTypes.EnvVar{Name: "DB_PASS", Value: "new"}, ServiceName: "mysql", InstanceName: "db1"},
+			},
+		}
+	}
+	assertOldValues := func() {
+		for path, want := range map[string]secret.Values{appPath: {"PRIV": "old"}, dbPath: {"DB_PASS": "old"}} {
+			values, getErr := s.mockService.Secret.Get(ctx, path)
+			c.Assert(getErr, check.IsNil)
+			c.Assert(values, check.DeepEquals, want)
+		}
+	}
+
+	// the write of the second path fails, so the first path gets its old value back
+	servicemanager.Secret = &putSecretStorage{SecretStorage: s.mockService.Secret, failPutCall: 2}
+	_, _, err = provision.StoreAppSecrets(ctx, newApp())
+	c.Assert(err, check.ErrorMatches, `unable to write the private variables of app "myapp" to the secret storage: storage down`)
+	assertOldValues()
+
+	// the caller rolls back, as it does when the database write fails
+	servicemanager.Secret = s.mockService.Secret
+	_, rollback, err := provision.StoreAppSecrets(ctx, newApp())
+	c.Assert(err, check.IsNil)
+	values, err := s.mockService.Secret.Get(ctx, appPath)
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"PRIV": "new"})
+	var logs bytes.Buffer
+	log.SetLogger(log.NewWriterLogger(&logs, true))
+	defer log.SetLogger(nil)
+	rollback(ctx)
+	assertOldValues()
+	c.Assert(logs.String(), check.Equals, "")
+
+	// a rollback that fails can only log the error
+	_, rollback, err = provision.StoreAppSecrets(ctx, newApp())
+	c.Assert(err, check.IsNil)
+	servicemanager.Secret = &putSecretStorage{SecretStorage: s.mockService.Secret, putErr: errors.New("storage down")}
+	rollback(ctx)
+	c.Assert(logs.String(), check.Matches, `(?s).*\[rollback-secrets: myapp\] unable to restore .* in the secret storage: storage down.*`)
+}
+
 func (s *S) TestStoreAppSecretsErrors(c *check.C) {
 	ctx := context.TODO()
 	s.mockService.Secret.Disabled = false
@@ -297,17 +359,17 @@ func (s *S) TestStoreAppSecretsErrors(c *check.C) {
 	a := &appTypes.App{Name: "myapp", Env: map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV", Value: "s3cret"}}}
 
 	storage.getErr = errors.New("storage down")
-	_, err = provision.StoreAppSecrets(ctx, a)
+	_, _, err = provision.StoreAppSecrets(ctx, a)
 	c.Assert(err, check.ErrorMatches, `unable to read the private variables of app "myapp" from the secret storage: storage down`)
 	c.Assert(a.SecretStorage, check.IsNil)
 
 	storage.getErr, storage.putErr = nil, errors.New("storage down")
-	_, err = provision.StoreAppSecrets(ctx, a)
+	_, _, err = provision.StoreAppSecrets(ctx, a)
 	c.Assert(err, check.ErrorMatches, `unable to write the private variables of app "myapp" to the secret storage: storage down`)
 	c.Assert(a.SecretStorage, check.IsNil)
 
 	storage.putErr = nil
-	removeOld, err := provision.StoreAppSecrets(ctx, a)
+	removeOld, _, err := provision.StoreAppSecrets(ctx, a)
 	c.Assert(err, check.IsNil)
 	storage.putErr = errors.New("storage down")
 	err = removeOld(ctx)
