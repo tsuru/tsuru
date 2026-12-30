@@ -6,9 +6,13 @@ package secret
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"sync"
 )
+
+// ErrMockStorageDown is the error of a write that FailPutCall makes fail.
+var ErrMockStorageDown = errors.New("storage down")
 
 var _ SecretStorage = &MockSecretStorage{}
 
@@ -16,6 +20,13 @@ var _ SecretStorage = &MockSecretStorage{}
 // value is ready to use and is enabled.
 type MockSecretStorage struct {
 	Disabled bool
+
+	// GetErr, PutErr and DeleteErr make every call of that kind fail.
+	GetErr, PutErr, DeleteErr error
+	// FailPutCall makes one write fail: the write number FailPutCall from now.
+	FailPutCall int
+	// Puts records the path of each write that succeeds.
+	Puts []string
 
 	mu   sync.Mutex
 	data map[string]Values
@@ -26,12 +37,25 @@ func (m *MockSecretStorage) Enabled() bool { return !m.Disabled }
 func (m *MockSecretStorage) Get(ctx context.Context, path string) (Values, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.GetErr != nil {
+		return nil, m.GetErr
+	}
 	return maps.Clone(m.data[path]), nil
 }
 
 func (m *MockSecretStorage) Put(ctx context.Context, path string, values Values) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.FailPutCall > 0 {
+		m.FailPutCall--
+		if m.FailPutCall == 0 {
+			return ErrMockStorageDown
+		}
+	}
+	if m.PutErr != nil {
+		return m.PutErr
+	}
+	m.Puts = append(m.Puts, path)
 	if m.data == nil {
 		m.data = map[string]Values{}
 	}
@@ -42,6 +66,9 @@ func (m *MockSecretStorage) Put(ctx context.Context, path string, values Values)
 func (m *MockSecretStorage) Delete(ctx context.Context, path string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.DeleteErr != nil {
+		return m.DeleteErr
+	}
 	delete(m.data, path)
 	return nil
 }

@@ -1593,15 +1593,6 @@ func (s *S) TestSetEnvsSecretStorage(c *check.C) {
 	c.Assert(j.Spec.Envs[0].Value, check.Equals, "changed")
 }
 
-// failingDeleteSecretStorage fails every delete.
-type failingDeleteSecretStorage struct {
-	secret.SecretStorage
-}
-
-func (failingDeleteSecretStorage) Delete(ctx context.Context, path string) error {
-	return errors.New("storage down")
-}
-
 func (s *S) TestRemoveServiceEnvWarnsWhenSecretStorageDeleteFails(c *check.C) {
 	ctx := context.TODO()
 	s.newSecretStorageJob(c)
@@ -1611,7 +1602,7 @@ func (s *S) TestRemoveServiceEnvWarnsWhenSecretStorageDeleteFails(c *check.C) {
 	err := servicemanager.Job.AddServiceEnv(ctx, s.getJob(c), bind)
 	c.Assert(err, check.IsNil)
 
-	servicemanager.Secret = failingDeleteSecretStorage{s.mockService.Secret}
+	s.mockService.Secret.DeleteErr = errors.New("storage down")
 	var output bytes.Buffer
 	err = servicemanager.Job.RemoveServiceEnv(ctx, s.getJob(c), jobTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "instance", Writer: &output})
 	// the unbind does not fail, because the database no longer lists the bind
@@ -1643,21 +1634,6 @@ func (s *S) TestSetEnvsSecretStorageRollsBackWhenDatabaseFails(c *check.C) {
 	c.Assert(values["PRIV"], check.Equals, "old")
 }
 
-// failingPutSecretStorage fails the write number failPutCall.
-type failingPutSecretStorage struct {
-	secret.SecretStorage
-	putCalls    int
-	failPutCall int
-}
-
-func (s *failingPutSecretStorage) Put(ctx context.Context, path string, values secret.Values) error {
-	s.putCalls++
-	if s.putCalls == s.failPutCall {
-		return errors.New("storage down")
-	}
-	return s.SecretStorage.Put(ctx, path, values)
-}
-
 func (s *S) TestUnsetEnvsLogsWhenTheRemovalOfTheOldSecretFails(c *check.C) {
 	ctx := context.TODO()
 	s.newSecretStorageJob(c)
@@ -1669,7 +1645,7 @@ func (s *S) TestUnsetEnvsLogsWhenTheRemovalOfTheOldSecretFails(c *check.C) {
 	c.Assert(logs.String(), check.Not(check.Matches), `(?s).*save-job-envs.*`)
 
 	// the first write keeps PRIV, and the second one, after the database, removes it
-	servicemanager.Secret = &failingPutSecretStorage{SecretStorage: s.mockService.Secret, failPutCall: 2}
+	s.mockService.Secret.FailPutCall = 2
 	err = UnsetEnvs(ctx, s.getJob(c), bindTypes.UnsetEnvArgs{VariableNames: []string{"PRIV"}})
 	// the unset does not fail, because the database no longer lists the variable
 	c.Assert(err, check.IsNil)
