@@ -112,64 +112,90 @@ const (
 // Call removeOld after the database write succeeds, or rollback if it fails,
 // see putSecrets.
 func StoreAppSecrets(ctx context.Context, app *appTypes.App, changed EnvField, added []bindTypes.ServiceEnvVar) (removeOld func(context.Context) error, rollback func(context.Context), err error) {
-	valuesByPath := appSecretValues(app)
-	if app.SecretStorage != nil {
-		keepChangedPaths(valuesByPath, app.Name, changed, added)
-	}
-	removeOld, rollback, err = putSecrets(ctx, app.Name, valuesByPath)
+	marker, removeOld, rollback, err := storeSecrets(ctx, secretKindApps, app.Name, app.SecretStorage, changed, added, slices.Collect(maps.Values(app.Env)), app.ServiceEnvs)
 	if err != nil {
 		return nil, nil, err
 	}
-	backend, _ := config.GetString("secrets:storage")
-	prune, _ := config.GetBool("secrets:prune-mongodb")
-	app.SecretStorage = &secret.Marker{Backend: backend, Pruned: prune}
-	if prune {
+	app.SecretStorage = marker
+	if marker.Pruned {
 		for name, e := range app.Env {
 			if !e.Public {
 				e.Value = ""
 				app.Env[name] = e
 			}
 		}
-		for i := range app.ServiceEnvs {
-			if !app.ServiceEnvs[i].Public {
-				app.ServiceEnvs[i].Value = ""
-			}
-		}
+		pruneServiceEnvs(app.ServiceEnvs)
 	}
 	return removeOld, rollback, nil
 }
 
+// StoreJobSecrets does for a job what StoreAppSecrets does for an app. Call
+// ResolveJobSecrets first.
+func StoreJobSecrets(ctx context.Context, job *jobTypes.Job, changed EnvField, added []bindTypes.ServiceEnvVar) (removeOld func(context.Context) error, rollback func(context.Context), err error) {
+	marker, removeOld, rollback, err := storeSecrets(ctx, secretKindJobs, job.Name, job.SecretStorage, changed, added, job.Spec.Envs, job.Spec.ServiceEnvs)
+	if err != nil {
+		return nil, nil, err
+	}
+	job.SecretStorage = marker
+	if marker.Pruned {
+		for i := range job.Spec.Envs {
+			if !job.Spec.Envs[i].Public {
+				job.Spec.Envs[i].Value = ""
+			}
+		}
+		pruneServiceEnvs(job.Spec.ServiceEnvs)
+	}
+	return removeOld, rollback, nil
+}
+
+// storeSecrets writes the values of the private variables of the owner to
+// the secret storage and returns the marker that the owner must save.
+func storeSecrets(ctx context.Context, kind secretKind, owner string, current *secret.Marker, changed EnvField, added []bindTypes.ServiceEnvVar, envs []bindTypes.EnvVar, serviceEnvs []bindTypes.ServiceEnvVar) (*secret.Marker, func(context.Context) error, func(context.Context), error) {
+	valuesByPath := secretValuesByPath(kind, owner, envs, serviceEnvs)
+	if current != nil {
+		// a migrated owner gets only the paths that this write changes, see StoreAppSecrets
+		keepChangedPaths(valuesByPath, kind, owner, changed, added)
+	}
+	removeOld, rollback, err := putSecrets(ctx, kind, owner, valuesByPath)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	backend, _ := config.GetString("secrets:storage")
+	prune, _ := config.GetBool("secrets:prune-mongodb")
+	return &secret.Marker{Backend: backend, Pruned: prune}, removeOld, rollback, nil
+}
+
 // keepChangedPaths removes from valuesByPath every path that the write does
-// not change. It keeps the app path when changed is the envs, and the paths of
-// the added service envs.
-func keepChangedPaths(valuesByPath map[string]secret.Values, appName string, changed EnvField, added []bindTypes.ServiceEnvVar) {
+// not change. It keeps the owner path when changed is the envs, and the paths
+// of the added service envs.
+func keepChangedPaths(valuesByPath map[string]secret.Values, kind secretKind, owner string, changed EnvField, added []bindTypes.ServiceEnvVar) {
 	changedPaths := map[string]bool{}
 	if changed == EnvsField {
-		changedPaths[secretPath(secretKindApps, appName)] = true
+		changedPaths[secretPath(kind, owner)] = true
 	}
 	for _, e := range added {
-		changedPaths[secretServicePath(secretKindApps, appName, e.ServiceName, e.InstanceName)] = true
+		changedPaths[secretServicePath(kind, owner, e.ServiceName, e.InstanceName)] = true
 	}
 	maps.DeleteFunc(valuesByPath, func(path string, _ secret.Values) bool {
 		return !changedPaths[path]
 	})
 }
 
-// appSecretValues groups the private values of the app by storage path.
-func appSecretValues(app *appTypes.App) map[string]secret.Values {
-	// always write the app path, so that an unset of the last private variable empties it
-	appPath := secretPath(secretKindApps, app.Name)
-	valuesByPath := map[string]secret.Values{appPath: {}}
-	for _, e := range app.Env {
+// secretValuesByPath groups the private values of the owner by storage path.
+func secretValuesByPath(kind secretKind, owner string, envs []bindTypes.EnvVar, serviceEnvs []bindTypes.ServiceEnvVar) map[string]secret.Values {
+	// always write the owner path, so that an unset of the last private variable empties it
+	ownerPath := secretPath(kind, owner)
+	valuesByPath := map[string]secret.Values{ownerPath: {}}
+	for _, e := range envs {
 		if !e.Public {
-			valuesByPath[appPath][e.Name] = e.Value
+			valuesByPath[ownerPath][e.Name] = e.Value
 		}
 	}
-	for _, e := range app.ServiceEnvs {
+	for _, e := range serviceEnvs {
 		if e.Public {
 			continue
 		}
-		path := secretServicePath(secretKindApps, app.Name, e.ServiceName, e.InstanceName)
+		path := secretServicePath(kind, owner, e.ServiceName, e.InstanceName)
 		if valuesByPath[path] == nil {
 			valuesByPath[path] = secret.Values{}
 		}
@@ -179,20 +205,20 @@ func appSecretValues(app *appTypes.App) map[string]secret.Values {
 }
 
 // putSecrets writes the new values of each path, but keeps the variables that
-// the app removed. If the database write fails after it, the database still
+// the owner removed. If the database write fails after it, the database still
 // names those variables, and the storage still has them.
 //
 // removeOld removes the old variables. Call it after the database write
 // succeeds. rollback writes back the values that the paths had before. Call it
 // if the database write fails, so that a failed write does not change a value.
 // It can only log an error, because the write already failed.
-func putSecrets(ctx context.Context, appName string, valuesByPath map[string]secret.Values) (removeOld func(context.Context) error, rollback func(context.Context), err error) {
+func putSecrets(ctx context.Context, kind secretKind, owner string, valuesByPath map[string]secret.Values) (removeOld func(context.Context) error, rollback func(context.Context), err error) {
 	pathsWithOld := map[string]secret.Values{}
 	previous := map[string]secret.Values{}
 	rollback = func(ctx context.Context) {
 		for path, values := range previous {
 			if err := servicemanager.Secret.Put(ctx, path, values); err != nil {
-				log.Errorf("[rollback-secrets: %s] unable to restore %q in the secret storage: %s", appName, path, err)
+				log.Errorf("[rollback-secrets: %s] unable to restore %q in the secret storage: %s", owner, path, err)
 			}
 		}
 	}
@@ -200,7 +226,7 @@ func putSecrets(ctx context.Context, appName string, valuesByPath map[string]sec
 		current, err := servicemanager.Secret.Get(ctx, path)
 		if err != nil {
 			rollback(ctx)
-			return nil, nil, errors.Wrapf(err, "unable to read the private variables of app %q from the secret storage", appName)
+			return nil, nil, errors.Wrapf(err, "unable to read the private variables of %s %q from the secret storage", kind.singular(), owner)
 		}
 		merged := secret.Values{}
 		maps.Copy(merged, current)
@@ -211,7 +237,7 @@ func putSecrets(ctx context.Context, appName string, valuesByPath map[string]sec
 		err = servicemanager.Secret.Put(ctx, path, merged)
 		if err != nil {
 			rollback(ctx)
-			return nil, nil, errors.Wrapf(err, "unable to write the private variables of app %q to the secret storage", appName)
+			return nil, nil, errors.Wrapf(err, "unable to write the private variables of %s %q to the secret storage", kind.singular(), owner)
 		}
 		previous[path] = current
 	}
@@ -219,7 +245,7 @@ func putSecrets(ctx context.Context, appName string, valuesByPath map[string]sec
 		for path, values := range pathsWithOld {
 			err := servicemanager.Secret.Put(ctx, path, values)
 			if err != nil {
-				return errors.Wrapf(err, "unable to write the private variables of app %q to the secret storage", appName)
+				return errors.Wrapf(err, "unable to write the private variables of %s %q to the secret storage", kind.singular(), owner)
 			}
 		}
 		return nil
@@ -227,11 +253,28 @@ func putSecrets(ctx context.Context, appName string, valuesByPath map[string]sec
 	return removeOld, rollback, nil
 }
 
+func pruneServiceEnvs(serviceEnvs []bindTypes.ServiceEnvVar) {
+	for i := range serviceEnvs {
+		if !serviceEnvs[i].Public {
+			serviceEnvs[i].Value = ""
+		}
+	}
+}
+
 // DeleteAppBindSecrets removes from the secret storage the private values
 // that a service instance bind exports to the app.
 func DeleteAppBindSecrets(ctx context.Context, app *appTypes.App, serviceName, instanceName string) error {
-	err := servicemanager.Secret.Delete(ctx, secretServicePath(secretKindApps, app.Name, serviceName, instanceName))
-	return errors.Wrapf(err, "unable to remove the private variables of the instance %q of app %q from the secret storage", instanceName, app.Name)
+	return deleteBindSecrets(ctx, secretKindApps, app.Name, serviceName, instanceName)
+}
+
+// DeleteJobBindSecrets does for a job what DeleteAppBindSecrets does for an app.
+func DeleteJobBindSecrets(ctx context.Context, job *jobTypes.Job, serviceName, instanceName string) error {
+	return deleteBindSecrets(ctx, secretKindJobs, job.Name, serviceName, instanceName)
+}
+
+func deleteBindSecrets(ctx context.Context, kind secretKind, owner, serviceName, instanceName string) error {
+	err := servicemanager.Secret.Delete(ctx, secretServicePath(kind, owner, serviceName, instanceName))
+	return errors.Wrapf(err, "unable to remove the private variables of the instance %q of %s %q from the secret storage", instanceName, kind.singular(), owner)
 }
 
 // envWithSecrets returns a copy of the app envs with the values of the

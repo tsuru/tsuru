@@ -333,6 +333,45 @@ func (s *S) TestStoreAppSecretsWritesOnlyChangedPaths(c *check.C) {
 	}
 }
 
+func (s *S) TestStoreJobSecrets(c *check.C) {
+	ctx := context.TODO()
+	s.mockService.Secret.Disabled = false
+	config.Set("secrets:prune-mongodb", true)
+	defer config.Unset("secrets:prune-mongodb")
+	storage := &putSecretStorage{SecretStorage: s.mockService.Secret}
+	servicemanager.Secret = storage
+	newJob := func() *jobTypes.Job {
+		return &jobTypes.Job{Name: "myjob", Spec: jobTypes.JobSpec{
+			Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}, {Name: "PUB", Value: "pub", Public: true}},
+			ServiceEnvs: []bindTypes.ServiceEnvVar{
+				{EnvVar: bindTypes.EnvVar{Name: "DB_PASS", Value: "one"}, ServiceName: "mysql", InstanceName: "db1"},
+			},
+		}}
+	}
+
+	storage.putErr = errors.New("storage down")
+	j := newJob()
+	_, _, err := provision.StoreJobSecrets(ctx, j, provision.EnvsField, nil)
+	c.Assert(err, check.ErrorMatches, `unable to write the private variables of job "myjob" to the secret storage: storage down`)
+	c.Assert(j.SecretStorage, check.IsNil)
+	c.Assert(j.Spec.Envs[0].Value, check.Equals, "s3cret")
+
+	storage.putErr = nil
+	_, _, err = provision.StoreJobSecrets(ctx, j, provision.EnvsField, nil)
+	c.Assert(err, check.IsNil)
+	c.Assert(j.SecretStorage, check.DeepEquals, &secret.Marker{Pruned: true})
+	// with prune, the job keeps the public value and no private one
+	c.Assert(j.Spec.Envs[0].Value, check.Equals, "")
+	c.Assert(j.Spec.Envs[1].Value, check.Equals, "pub")
+	c.Assert(j.Spec.ServiceEnvs[0].Value, check.Equals, "")
+	values, err := s.mockService.Secret.Get(ctx, "jobs/myjob")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"PRIV": "s3cret"})
+	values, err = s.mockService.Secret.Get(ctx, "jobs/myjob/services/mysql/db1")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"DB_PASS": "one"})
+}
+
 func (s *S) TestStoreAppSecretsRollback(c *check.C) {
 	ctx := context.TODO()
 	const appPath, dbPath = "apps/myapp", "apps/myapp/services/mysql/db1"

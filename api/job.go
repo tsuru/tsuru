@@ -426,6 +426,11 @@ func updateJob(w http.ResponseWriter, r *http.Request, t auth.Token) (err error)
 	defer func() {
 		evt.Done(ctx, err)
 	}()
+	// the job can change while event.New waits for the lock, so load it again
+	oldJob, err = getJob(ctx, name)
+	if err != nil {
+		return err
+	}
 	err = servicemanager.Job.UpdateJob(ctx, &newJob, oldJob, user)
 	if err != nil {
 		return err
@@ -663,6 +668,11 @@ func bindJobServiceInstance(w http.ResponseWriter, r *http.Request, t auth.Token
 		return err
 	}
 	defer func() { evt.Done(ctx, err) }()
+	// the job can change while event.New waits for the lock, so load it again
+	j, err = getJob(ctx, jobName)
+	if err != nil {
+		return err
+	}
 
 	err = instance.BindJob(ctx, j, evt, evt, requestIDHeader(r))
 	if err != nil {
@@ -743,6 +753,11 @@ func unbindJobServiceInstance(w http.ResponseWriter, r *http.Request, t auth.Tok
 		return err
 	}
 	defer func() { evt.Done(ctx, err) }()
+	// the job can change while event.New waits for the lock, so load it again
+	j, err = getJob(ctx, jobName)
+	if err != nil {
+		return err
+	}
 	w.Header().Set("Content-Type", "application/x-json-stream")
 	keepAliveWriter := tsuruIo.NewKeepAliveWriter(w, 30*time.Second, "")
 	defer keepAliveWriter.Stop()
@@ -885,6 +900,11 @@ func setJobEnv(w http.ResponseWriter, r *http.Request, t auth.Token) (err error)
 		return err
 	}
 	defer func() { evt.Done(ctx, err) }()
+	// the job can change while event.New waits for the lock, so load it again
+	j, err = getJob(ctx, jobName)
+	if err != nil {
+		return err
+	}
 	envs := map[string]string{}
 	variables := []bindTypes.EnvVar{}
 	for _, v := range e.Envs {
@@ -967,6 +987,11 @@ func unsetJobEnv(w http.ResponseWriter, r *http.Request, t auth.Token) (err erro
 		return err
 	}
 	defer func() { evt.Done(ctx, err) }()
+	// the job can change while event.New waits for the lock, so load it again
+	j, err = getJob(ctx, jobName)
+	if err != nil {
+		return err
+	}
 	w.Header().Set("Content-Type", "application/x-json-stream")
 	keepAliveWriter := tsuruIo.NewKeepAliveWriter(w, 30*time.Second, "")
 	defer keepAliveWriter.Stop()
