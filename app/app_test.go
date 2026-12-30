@@ -1309,6 +1309,69 @@ func (s *S) TestSetEnvsSecretStorageKeepsBindOfNewerCopy(c *check.C) {
 	c.Assert(dbApp.ServiceEnvs[0].Value, check.Equals, "localhost")
 }
 
+func (s *S) TestRemoveInstanceSecretStorageKeepsEnvOfNewerCopy(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	a := appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	dbApp, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = AddInstance(ctx, dbApp, bindTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+	// the unbind loads its copy of the app before the env write finishes
+	oldCopy, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	newCopy, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = SetEnvs(ctx, newCopy, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+	c.Assert(err, check.IsNil)
+
+	err = RemoveInstance(ctx, oldCopy, bindTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "instance"})
+	c.Assert(err, check.IsNil)
+	values, err := s.mockService.Secret.Get(ctx, "apps/myapp")
+	c.Assert(err, check.IsNil)
+	c.Assert(values["PRIV"], check.Equals, "s3cret")
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	_, err = provision.ResolveAppSecrets(ctx, dbApp)
+	c.Assert(err, check.IsNil)
+}
+
+func (s *S) TestRemoveInstanceSecretStoragePruneKeepsEnvOfNewerCopy(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	config.Set("secrets:prune-mongodb", true)
+	defer config.Unset("secrets:prune-mongodb")
+	a := appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	dbApp, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = AddInstance(ctx, dbApp, bindTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+	// the unbind loads its copy of the app before the env write finishes
+	oldCopy, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	newCopy, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = SetEnvs(ctx, newCopy, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+	c.Assert(err, check.IsNil)
+
+	err = RemoveInstance(ctx, oldCopy, bindTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "instance"})
+	c.Assert(err, check.IsNil)
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.Env["PRIV"].Name, check.Equals, "PRIV")
+	resolved, err := provision.ResolveAppSecrets(ctx, dbApp)
+	c.Assert(err, check.IsNil)
+	c.Assert(resolved.Env["PRIV"].Value, check.Equals, "s3cret")
+}
+
 func (s *S) TestSetEnvsSecretStoragePrune(c *check.C) {
 	ctx := context.Background()
 	s.mockService.Secret.Disabled = false
@@ -1456,6 +1519,155 @@ func (s *S) TestEnvWriteRepairsValueMissingInSecretStorage(c *check.C) {
 		_, ok := dbApp.Env[name]
 		c.Assert(ok, check.Equals, false)
 	}
+}
+
+func (s *S) TestAddAndRemoveInstanceSecretStorage(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	a := appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	bind := func(instance, value string) {
+		dbApp, err := GetByName(ctx, a.Name)
+		c.Assert(err, check.IsNil)
+		err = AddInstance(ctx, dbApp, bindTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+			{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: value}, ServiceName: "service", InstanceName: instance},
+		}})
+		c.Assert(err, check.IsNil)
+	}
+	bind("one", "host1")
+
+	// dual write: the value is in the storage and in the database
+	values, err := s.mockService.Secret.Get(ctx, "apps/myapp/services/service/one")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"DATABASE_HOST": "host1"})
+	dbApp, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.ServiceEnvs[0].Value, check.Equals, "host1")
+
+	// prune: a bind removes every private value from the database
+	config.Set("secrets:prune-mongodb", true)
+	defer config.Unset("secrets:prune-mongodb")
+	bind("two", "host2")
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.SecretStorage, check.DeepEquals, &secret.Marker{Pruned: true})
+	c.Assert(dbApp.ServiceEnvs, check.HasLen, 2)
+	c.Assert(dbApp.ServiceEnvs[0].Value, check.Equals, "")
+	c.Assert(dbApp.ServiceEnvs[1].Value, check.Equals, "")
+	c.Assert(dbApp.Env["TSURU_APPNAME"].Value, check.Equals, "")
+
+	// an unbind deletes the path of its instance and keeps the other one
+	err = RemoveInstance(ctx, dbApp, bindTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "one"})
+	c.Assert(err, check.IsNil)
+	values, err = s.mockService.Secret.Get(ctx, "apps/myapp/services/service/one")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.HasLen, 0)
+	values, err = s.mockService.Secret.Get(ctx, "apps/myapp/services/service/two")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"DATABASE_HOST": "host2"})
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.ServiceEnvs, check.HasLen, 1)
+	c.Assert(dbApp.ServiceEnvs[0].InstanceName, check.Equals, "two")
+}
+
+func (s *S) TestRemoveInstanceRepairsValueMissingInSecretStorage(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	a := appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	dbApp, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = AddInstance(ctx, dbApp, bindTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+	// an earlier unbind reached the storage, but not the database
+	err = s.mockService.Secret.Delete(ctx, "apps/myapp/services/service/instance")
+	c.Assert(err, check.IsNil)
+
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = RemoveInstance(ctx, dbApp, bindTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "instance"})
+	c.Assert(err, check.IsNil)
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.ServiceEnvs, check.HasLen, 0)
+}
+
+// failingDeleteSecretStorage fails every delete.
+type failingDeleteSecretStorage struct {
+	secret.SecretStorage
+}
+
+func (failingDeleteSecretStorage) Delete(ctx context.Context, path string) error {
+	return stderrors.New("storage down")
+}
+
+func (s *S) TestRemoveInstanceWarnsWhenSecretStorageDeleteFails(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	a := appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	dbApp, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = AddInstance(ctx, dbApp, bindTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+
+	servicemanager.Secret = failingDeleteSecretStorage{s.mockService.Secret}
+	var output bytes.Buffer
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = RemoveInstance(ctx, dbApp, bindTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "instance", Writer: &output})
+	// the unbind does not fail, because the database no longer lists the bind
+	c.Assert(err, check.IsNil)
+	c.Assert(output.String(), check.Matches, `(?s).*WARNING: the variables were unset, but their values remain in the secret storage: .*instance "instance" of app "myapp".*storage down.*`)
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.ServiceEnvs, check.HasLen, 0)
+
+	// without a writer, the unbind only logs the error
+	err = AddInstance(ctx, dbApp, bindTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+	err = RemoveInstance(ctx, dbApp, bindTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "instance"})
+	c.Assert(err, check.IsNil)
+}
+
+func (s *S) TestRemoveInstanceKeepsValuesWhenDatabaseFails(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	a := appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	dbApp, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = AddInstance(ctx, dbApp, bindTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+
+	// the mock storage ignores the context, so only the database update fails
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = RemoveInstance(canceled, dbApp, bindTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "instance"})
+	c.Assert(err, check.NotNil)
+
+	// the database still lists the bind, so its values must still be readable
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.ServiceEnvs, check.HasLen, 1)
+	resolved, err := provision.ResolveAppSecrets(ctx, dbApp)
+	c.Assert(err, check.IsNil)
+	c.Assert(resolved.ServiceEnvs[0].Value, check.Equals, "localhost")
 }
 
 func (s *S) TestUnsetEnvKeepServiceVariables(c *check.C) {

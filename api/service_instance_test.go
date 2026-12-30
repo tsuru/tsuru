@@ -24,6 +24,7 @@ import (
 	"github.com/tsuru/tsuru/auth"
 	"github.com/tsuru/tsuru/db/storagev2"
 	"github.com/tsuru/tsuru/errors"
+	"github.com/tsuru/tsuru/event"
 	"github.com/tsuru/tsuru/event/eventtest"
 	"github.com/tsuru/tsuru/io"
 	"github.com/tsuru/tsuru/permission"
@@ -1276,6 +1277,47 @@ func (s *ServiceInstanceSuite) TestRemoveServiceInstanceWIthAssociatedAppsWithUn
 	_, err = serviceInstancesCollection.InsertOne(stdContext.TODO(), instance)
 	c.Assert(err, check.IsNil)
 	recorder, request := makeRequestToRemoveServiceInstanceWithUnbind("mysql", "my-mysql", c)
+	err = removeServiceInstance(recorder, request, s.token)
+	c.Assert(err, check.IsNil)
+}
+
+func (s *ServiceInstanceSuite) TestRemoveServiceInstanceWithUnbindAllNeedsTheLockOfTheApp(c *check.C) {
+	ctx := stdContext.TODO()
+	s.pool = "test1"
+	err := pool.AddPool(ctx, pool.AddPoolOptions{Name: "test1", Default: true})
+	c.Assert(err, check.IsNil)
+	a := appTypes.App{Name: "painkiller", Platform: "zend", TeamOwner: s.team.Name}
+	err = app.CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	instance := service.ServiceInstance{
+		Name:        "my-mysql",
+		ServiceName: "mysql",
+		Teams:       []string{s.team.Name},
+		Apps:        []string{"painkiller"},
+	}
+	serviceInstancesCollection, err := storagev2.ServiceInstancesCollection()
+	c.Assert(err, check.IsNil)
+	_, err = serviceInstancesCollection.InsertOne(ctx, instance)
+	c.Assert(err, check.IsNil)
+
+	// another operation holds the lock of the bound app
+	appEvt, err := event.New(ctx, &event.Opts{
+		Target:  appTarget(a.Name),
+		Kind:    permission.PermAppUpdateEnvSet,
+		Owner:   s.token,
+		Allowed: event.Allowed(permission.PermAppReadEvents),
+	})
+	c.Assert(err, check.IsNil)
+
+	recorder, request := makeRequestToRemoveServiceInstanceWithUnbind("mysql", "my-mysql", c)
+	err = removeServiceInstance(recorder, request, s.token)
+	c.Assert(err, check.FitsTypeOf, event.ErrEventLocked{})
+	_, err = service.GetServiceInstance(ctx, "mysql", "my-mysql")
+	c.Assert(err, check.IsNil)
+
+	// with the lock free, the removal works
+	c.Assert(appEvt.Done(ctx, nil), check.IsNil)
+	recorder, request = makeRequestToRemoveServiceInstanceWithUnbind("mysql", "my-mysql", c)
 	err = removeServiceInstance(recorder, request, s.token)
 	c.Assert(err, check.IsNil)
 }

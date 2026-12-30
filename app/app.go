@@ -1564,33 +1564,50 @@ func loadAppSecrets(ctx context.Context, app *appTypes.App) error {
 	return nil
 }
 
-// saveAppEnvs saves the envs of the app. With the secret storage enabled, it
-// writes the private values of the app to the storage first, which also
-// migrates the app. The app must hold the values, see loadAppSecrets.
+// saveAppEnvs saves the app after a change of its envs.
 func saveAppEnvs(ctx context.Context, app *appTypes.App) error {
-	set := mongoBSON.M{"env": app.Env}
+	return saveAppEnvField(ctx, app, provision.EnvsField, nil)
+}
+
+// saveAppServiceEnvs saves the app after a change of its service envs.
+// added is the service envs of a bind, and nil in an unbind.
+func saveAppServiceEnvs(ctx context.Context, app *appTypes.App, added []bindTypes.ServiceEnvVar) error {
+	return saveAppEnvField(ctx, app, provision.ServiceEnvsField, added)
+}
+
+// saveAppEnvField saves the envs of the app. changed is the field that the
+// caller changed. With the secret storage enabled, it writes
+// the private values of the app to the storage first, which also migrates the
+// app. The app must hold the values, see loadAppSecrets.
+func saveAppEnvField(ctx context.Context, app *appTypes.App, changed provision.EnvField, added []bindTypes.ServiceEnvVar) error {
+	set := mongoBSON.M{}
 	update := mongoBSON.M{"$set": set}
 	removeOld := func(context.Context) error { return nil }
 	rollback := func(context.Context) {}
+	both := false
 	if servicemanager.Secret.Enabled() {
 		wasPruned := app.SecretStorage != nil && app.SecretStorage.Pruned
 		var err error
-		removeOld, rollback, err = provision.StoreAppSecrets(ctx, app)
+		removeOld, rollback, err = provision.StoreAppSecrets(ctx, app, changed, added)
 		if err != nil {
 			return err
 		}
 		set["secretstorage"] = app.SecretStorage
-		// Only a prune, or the way back from one, changes the service envs.
-		// In any other case this copy can be older than a bind, so leave them.
-		if wasPruned || app.SecretStorage.Pruned {
-			set["serviceenvs"] = app.ServiceEnvs
-		}
+		// Only a prune, or the way back from one, changes the other field.
+		// In any other case this copy of it can be out of date, so leave it.
+		both = wasPruned != app.SecretStorage.Pruned
 	} else if app.SecretStorage != nil {
 		// The storage was disabled after a dual write. The database is the
 		// source again and the copy in the storage is now out of date, so
 		// the app goes back to the state of an app that never migrated.
 		app.SecretStorage = nil
 		update["$unset"] = mongoBSON.M{"secretstorage": ""}
+	}
+	if both || changed == provision.EnvsField {
+		set["env"] = app.Env
+	}
+	if both || changed == provision.ServiceEnvsField {
+		set["serviceenvs"] = app.ServiceEnvs
 	}
 	collection, err := storagev2.AppsCollection()
 	if err != nil {
@@ -1728,12 +1745,12 @@ func AddInstance(ctx context.Context, app *appTypes.App, addArgs bindTypes.AddIn
 	if addArgs.Writer != nil {
 		streamfmt.FprintlnSectionf(addArgs.Writer, "Setting %d new environment variables", len(addArgs.Envs)+1)
 	}
-	app.ServiceEnvs = append(app.ServiceEnvs, addArgs.Envs...)
-	collection, err := storagev2.AppsCollection()
+	err := loadAppSecrets(ctx, app)
 	if err != nil {
 		return err
 	}
-	_, err = collection.UpdateOne(ctx, mongoBSON.M{"name": app.Name}, mongoBSON.M{"$set": mongoBSON.M{"serviceenvs": app.ServiceEnvs}})
+	app.ServiceEnvs = append(app.ServiceEnvs, addArgs.Envs...)
+	err = saveAppServiceEnvs(ctx, app, addArgs.Envs)
 	if err != nil {
 		return err
 	}
@@ -1759,13 +1776,25 @@ func RemoveInstance(ctx context.Context, app *appTypes.App, removeArgs bindTypes
 	if removeArgs.Writer != nil {
 		streamfmt.FprintlnSectionf(removeArgs.Writer, "Unsetting %d environment variables", toUnset)
 	}
-	collection, err := storagev2.AppsCollection()
+	// the removal comes before the load, see SetEnvs
+	err := loadAppSecrets(ctx, app)
 	if err != nil {
 		return err
 	}
-	_, err = collection.UpdateOne(ctx, mongoBSON.M{"name": app.Name}, mongoBSON.M{"$set": mongoBSON.M{"serviceenvs": app.ServiceEnvs}})
+	err = saveAppServiceEnvs(ctx, app, nil)
 	if err != nil {
 		return err
+	}
+	if servicemanager.Secret.Enabled() {
+		// The delete comes after the database, so a failure leaves only a
+		// path that nothing reads, and a new bind replaces it.
+		err = provision.DeleteAppBindSecrets(ctx, app, removeArgs.ServiceName, removeArgs.InstanceName)
+		if err != nil {
+			log.Errorf("[remove-instance: %s] %s", app.Name, err)
+			if removeArgs.Writer != nil {
+				streamfmt.FprintlnSectionf(removeArgs.Writer, "WARNING: the variables were unset, but their values remain in the secret storage: %s", err)
+			}
+		}
 	}
 	if removeArgs.ShouldRestart {
 		return restartIfUnits(ctx, app, removeArgs.Writer)
