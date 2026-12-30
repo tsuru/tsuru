@@ -3467,6 +3467,18 @@ func (s *S) TestServiceManagerDeployServiceFromSecretStorage(c *check.C) {
 	k8sSecret, err = secrets.Get(context.TODO(), appSecretPrefix+"myapp-p1", metav1.GetOptions{})
 	require.NoError(s.t, err)
 	require.Equal(s.t, []byte("s3cret"), k8sSecret.Data["PRIV"])
+	// a private variable that the Secret lacks: the deploy is refused, and it
+	// does not change the Deployment
+	a.Env["OTHER"] = bindTypes.EnvVar{Name: "OTHER"}
+	a.Env["ANOTHER"] = bindTypes.EnvVar{Name: "ANOTHER"}
+	a.Env["NEW"] = bindTypes.EnvVar{Name: "NEW", Value: "1", Public: true}
+	require.ErrorContains(s.t, run(), `the Secret "tsuru-app-myapp-p1" has no value of the private variables ANOTHER, OTHER`)
+	withoutKeys, err := s.client.Clientset.AppsV1().Deployments(ns).Get(context.TODO(), "myapp-p1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.NotContains(s.t, withoutKeys.Spec.Template.Spec.Containers[0].Env, apiv1.EnvVar{Name: "NEW", Value: "1"})
+	delete(a.Env, "OTHER")
+	delete(a.Env, "ANOTHER")
+	delete(a.Env, "NEW")
 	// with no Secret in the cluster, the deploy is refused: it creates no
 	// Secret and does not change the Deployment
 	err = secrets.Delete(context.TODO(), appSecretPrefix+"myapp-p1", metav1.DeleteOptions{})

@@ -393,6 +393,16 @@ func (s *S) TestProvisionerEnsureJobFromSecretStorage(c *check.C) {
 	kept, err := s.client.CoreV1().Secrets("default").Get(ctx, "tsuru-job-myjob", metav1.GetOptions{})
 	require.NoError(s.t, err)
 	require.Equal(s.t, k8sSecret.Data, kept.Data)
+	// a private variable that the Secret lacks: EnsureJob is refused, and it
+	// does not change the CronJob
+	j.Spec.Envs = append(j.Spec.Envs, bindTypes.EnvVar{Name: "OTHER"})
+	j.Spec.Schedule = "0 0 * * *"
+	require.ErrorContains(s.t, s.p.EnsureJob(ctx, j), `the Secret "tsuru-job-myjob" has no value of the private variables OTHER`)
+	withoutKey, err := s.client.BatchV1().CronJobs("default").Get(ctx, "myjob-1cec0fa1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.Equal(s.t, "* * * * *", withoutKey.Spec.Schedule)
+	j.Spec.Envs = j.Spec.Envs[:1]
+	j.Spec.Schedule = "* * * * *"
 	// with no Secret in the cluster, EnsureJob fails, creates none, and
 	// does not change the CronJob
 	err = s.client.CoreV1().Secrets("default").Delete(ctx, "tsuru-job-myjob", metav1.DeleteOptions{})

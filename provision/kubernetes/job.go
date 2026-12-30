@@ -339,22 +339,7 @@ func ensureSecretForJob(ctx context.Context, client *ClusterClient, job *jobType
 		return nil, errors.WithStack(err)
 	}
 
-	data := map[string][]byte{}
-
-	for _, env := range job.Spec.Envs {
-		if env.Public {
-			continue
-		}
-
-		data[env.Name] = []byte(env.Value)
-	}
-
-	for _, env := range job.Spec.ServiceEnvs {
-		if env.Public {
-			continue
-		}
-		data[env.Name] = []byte(env.Value)
-	}
+	data := jobSecretData(job)
 
 	oldSecret, err := client.CoreV1().Secrets(namespace).Get(ctx, secretName, metav1.GetOptions{})
 	oldSecretNotFound := k8sErrors.IsNotFound(err)
@@ -455,14 +440,33 @@ func (p *kubernetesProvisioner) EnsureJob(ctx context.Context, job *jobTypes.Job
 	return nil
 }
 
-// requireJobSecret fails if the cluster has no Secret of the job.
+// requireJobSecret fails if the cluster has no Secret of the job, or if that
+// Secret lacks a private variable of the job, see requireKeptSecret.
 func requireJobSecret(ctx context.Context, client *ClusterClient, job *jobTypes.Job) error {
 	secretName := jobSecretPrefix + job.Name
-	_, err := client.CoreV1().Secrets(client.PoolNamespace(job.Pool)).Get(ctx, secretName, metav1.GetOptions{})
+	kept, err := client.CoreV1().Secrets(client.PoolNamespace(job.Pool)).Get(ctx, secretName, metav1.GetOptions{})
 	if k8sErrors.IsNotFound(err) {
-		return errors.Errorf("the secret storage is unavailable and the cluster has no Secret %q to keep, try again when the secret storage is available", secretName)
+		kept = nil
+	} else if err != nil {
+		return errors.WithStack(err)
 	}
-	return errors.WithStack(err)
+	return requireKeptSecret(secretName, kept, jobSecretData(job))
+}
+
+// jobSecretData returns the private variables of the job, by name.
+func jobSecretData(job *jobTypes.Job) map[string][]byte {
+	data := map[string][]byte{}
+	for _, env := range job.Spec.Envs {
+		if !env.Public {
+			data[env.Name] = []byte(env.Value)
+		}
+	}
+	for _, env := range job.Spec.ServiceEnvs {
+		if !env.Public {
+			data[env.Name] = []byte(env.Value)
+		}
+	}
+	return data
 }
 
 func (p *kubernetesProvisioner) TriggerCron(ctx context.Context, job *jobTypes.Job, pool string) error {
