@@ -416,21 +416,21 @@ func (p *kubernetesProvisioner) EnsureJob(ctx context.Context, job *jobTypes.Job
 		return err
 	}
 	// read the secret storage once, before any change in the cluster
-	job, err = provision.ResolveJobSecrets(ctx, job)
+	jobWithSecrets, err := provision.ResolveJobSecrets(ctx, job)
 	if err != nil {
 		return err
 	}
-	err = ensureServiceAccountForJob(ctx, client, *job)
-	if err != nil {
-		return err
-	}
-
-	err = ensureCronjob(ctx, client, job)
+	err = ensureServiceAccountForJob(ctx, client, *jobWithSecrets)
 	if err != nil {
 		return err
 	}
 
-	_, err = ensureSecretForJob(ctx, client, job)
+	err = ensureCronjob(ctx, client, jobWithSecrets)
+	if err != nil {
+		return err
+	}
+
+	_, err = ensureSecretForJob(ctx, client, jobWithSecrets)
 	if err != nil {
 		return err
 	}

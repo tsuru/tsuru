@@ -27,6 +27,7 @@ import (
 	"github.com/tsuru/tsuru/db/storagev2"
 	tsuruEnvs "github.com/tsuru/tsuru/envs"
 	"github.com/tsuru/tsuru/errors"
+	"github.com/tsuru/tsuru/event"
 	"github.com/tsuru/tsuru/event/eventtest"
 	"github.com/tsuru/tsuru/permission"
 	"github.com/tsuru/tsuru/permission/permissiontest"
@@ -3355,14 +3356,10 @@ func (s *S) TestGetEnvFromSecretStorage(c *check.C) {
 		},
 		SecretStorage: &secret.Marker{Backend: "vault", Pruned: true},
 	}
-	err := app.CreateApp(context.TODO(), &a, s.user)
+	// app creation reads the storage, then writes it with its own two private variables
+	err := s.mockService.Secret.Put(context.TODO(), "apps/everything-i-want", secret.Values{"DATABASE_PASSWORD": "s3cret"})
 	c.Assert(err, check.IsNil)
-	err = s.mockService.Secret.Put(context.TODO(), "apps/everything-i-want", secret.Values{
-		"DATABASE_PASSWORD": "s3cret",
-		// app creation stores these two as private variables
-		"TSURU_APPNAME": a.Name,
-		"TSURU_APPDIR":  appTypes.DefaultAppDir,
-	})
+	err = app.CreateApp(context.TODO(), &a, s.user)
 	c.Assert(err, check.IsNil)
 	for _, url := range []string{"/apps/everything-i-want/env?env=DATABASE_PASSWORD", "/apps/everything-i-want/env"} {
 		request, err := http.NewRequest("GET", url, nil)
@@ -3469,6 +3466,74 @@ func (s *S) TestSetEnvTsuruInternalEnvorimentVariableInApp(c *check.C) {
 	recorder := httptest.NewRecorder()
 	s.testServer.ServeHTTP(recorder, request)
 	c.Assert(recorder.Code, check.Equals, http.StatusBadRequest)
+}
+
+// serveWhileBindHoldsTheLock sends the request while a bind holds the lock of
+// a new app, with secrets:prune-mongodb. The bind adds a service env and then
+// releases the lock. It returns the app as the database has it at the end.
+func (s *S) serveWhileBindHoldsTheLock(c *check.C, method, path, body string) *appTypes.App {
+	ctx := context.TODO()
+	s.mockService.Secret.Disabled = false
+	config.Set("secrets:prune-mongodb", true)
+	defer config.Unset("secrets:prune-mongodb")
+	a := appTypes.App{Name: "black-dog", Platform: "zend", TeamOwner: s.team.Name}
+	err := app.CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+
+	// a bind holds the lock of the app
+	bindEvt, err := event.New(ctx, &event.Opts{
+		Target:  appTarget(a.Name),
+		Kind:    permission.PermAppUpdateBind,
+		Owner:   s.token,
+		Allowed: event.Allowed(permission.PermAppReadEvents),
+	})
+	c.Assert(err, check.IsNil)
+
+	request, err := http.NewRequest(method, path, strings.NewReader(body))
+	c.Assert(err, check.IsNil)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Authorization", "bearer "+s.token.GetValue())
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.testServer.ServeHTTP(recorder, request)
+	}()
+	// the handler loads the app and then waits for the lock
+	time.Sleep(500 * time.Millisecond)
+
+	bound, err := app.GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = app.AddInstance(ctx, bound, bindTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_PORT", Value: "3306", Public: true}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+	c.Assert(bindEvt.Done(ctx, nil), check.IsNil)
+
+	<-done
+	c.Assert(recorder.Code, check.Equals, http.StatusOK)
+	dbApp, err := app.GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	return dbApp
+}
+
+func (s *S) TestSetEnvSecretStoragePruneKeepsBindThatHeldTheLock(c *check.C) {
+	v, err := form.EncodeToValues(&apiTypes.Envs{Envs: []apiTypes.Env{{Name: "MY_VAR", Value: "1"}}, NoRestart: true})
+	c.Assert(err, check.IsNil)
+	dbApp := s.serveWhileBindHoldsTheLock(c, "POST", "/apps/black-dog/env", v.Encode())
+	c.Assert(dbApp.Env["MY_VAR"].Value, check.Equals, "1")
+	c.Assert(dbApp.ServiceEnvs, check.HasLen, 1)
+}
+
+func (s *S) TestUnsetEnvSecretStoragePruneKeepsBindThatHeldTheLock(c *check.C) {
+	dbApp := s.serveWhileBindHoldsTheLock(c, "DELETE", "/apps/black-dog/env?noRestart=true&env=MY_VAR", "")
+	c.Assert(dbApp.ServiceEnvs, check.HasLen, 1)
+}
+
+func (s *S) TestUpdateAppKeepsBindThatHeldTheLock(c *check.C) {
+	dbApp := s.serveWhileBindHoldsTheLock(c, "PUT", "/apps/black-dog", "description=my app description&noRestart=true")
+	c.Assert(dbApp.Description, check.Equals, "my app description")
+	c.Assert(dbApp.ServiceEnvs, check.HasLen, 1)
 }
 
 func (s *S) TestSetEnvPublicEnvironmentVariableInTheApp(c *check.C) {

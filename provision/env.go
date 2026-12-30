@@ -15,6 +15,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/tsuru/config"
 	tsuruEnvs "github.com/tsuru/tsuru/envs"
+	"github.com/tsuru/tsuru/log"
 	"github.com/tsuru/tsuru/servicemanager"
 	appTypes "github.com/tsuru/tsuru/types/app"
 	bindTypes "github.com/tsuru/tsuru/types/bind"
@@ -86,6 +87,110 @@ func ResolveJobSecrets(ctx context.Context, job *jobTypes.Job) (*jobTypes.Job, e
 		return nil, err
 	}
 	return &jobWithSecrets, nil
+}
+
+// StoreAppSecrets writes the values of every private variable of the app to
+// the secret storage and sets the marker of the app. The app must hold the
+// values, so call ResolveAppSecrets first. When secrets:prune-mongodb is true,
+// it also removes the private values from the app, so that the caller saves
+// none in the database.
+//
+// Call removeOld after the database write succeeds, or rollback if it fails,
+// see putSecrets.
+func StoreAppSecrets(ctx context.Context, app *appTypes.App) (removeOld func(context.Context) error, rollback func(context.Context), err error) {
+	removeOld, rollback, err = putSecrets(ctx, app.Name, appSecretValues(app))
+	if err != nil {
+		return nil, nil, err
+	}
+	backend, _ := config.GetString("secrets:storage")
+	prune, _ := config.GetBool("secrets:prune-mongodb")
+	app.SecretStorage = &secret.Marker{Backend: backend, Pruned: prune}
+	if prune {
+		for name, e := range app.Env {
+			if !e.Public {
+				e.Value = ""
+				app.Env[name] = e
+			}
+		}
+		for i := range app.ServiceEnvs {
+			if !app.ServiceEnvs[i].Public {
+				app.ServiceEnvs[i].Value = ""
+			}
+		}
+	}
+	return removeOld, rollback, nil
+}
+
+// appSecretValues groups the private values of the app by storage path.
+func appSecretValues(app *appTypes.App) map[string]secret.Values {
+	// always write the app path, so that an unset of the last private variable empties it
+	appPath := secretPath(secretKindApps, app.Name)
+	valuesByPath := map[string]secret.Values{appPath: {}}
+	for _, e := range app.Env {
+		if !e.Public {
+			valuesByPath[appPath][e.Name] = e.Value
+		}
+	}
+	for _, e := range app.ServiceEnvs {
+		if e.Public {
+			continue
+		}
+		path := secretServicePath(secretKindApps, app.Name, e.ServiceName, e.InstanceName)
+		if valuesByPath[path] == nil {
+			valuesByPath[path] = secret.Values{}
+		}
+		valuesByPath[path][e.Name] = e.Value
+	}
+	return valuesByPath
+}
+
+// putSecrets writes the new values of each path, but keeps the variables that
+// the app removed. If the database write fails after it, the database still
+// names those variables, and the storage still has them.
+//
+// removeOld removes the old variables. Call it after the database write
+// succeeds. rollback writes back the values that the paths had before. Call it
+// if the database write fails, so that a failed write does not change a value.
+// It can only log an error, because the write already failed.
+func putSecrets(ctx context.Context, appName string, valuesByPath map[string]secret.Values) (removeOld func(context.Context) error, rollback func(context.Context), err error) {
+	pathsWithOld := map[string]secret.Values{}
+	previous := map[string]secret.Values{}
+	rollback = func(ctx context.Context) {
+		for path, values := range previous {
+			if err := servicemanager.Secret.Put(ctx, path, values); err != nil {
+				log.Errorf("[rollback-secrets: %s] unable to restore %q in the secret storage: %s", appName, path, err)
+			}
+		}
+	}
+	for path, values := range valuesByPath {
+		current, err := servicemanager.Secret.Get(ctx, path)
+		if err != nil {
+			rollback(ctx)
+			return nil, nil, errors.Wrapf(err, "unable to read the private variables of app %q from the secret storage", appName)
+		}
+		merged := secret.Values{}
+		maps.Copy(merged, current)
+		maps.Copy(merged, values)
+		if len(merged) > len(values) {
+			pathsWithOld[path] = values
+		}
+		err = servicemanager.Secret.Put(ctx, path, merged)
+		if err != nil {
+			rollback(ctx)
+			return nil, nil, errors.Wrapf(err, "unable to write the private variables of app %q to the secret storage", appName)
+		}
+		previous[path] = current
+	}
+	removeOld = func(ctx context.Context) error {
+		for path, values := range pathsWithOld {
+			err := servicemanager.Secret.Put(ctx, path, values)
+			if err != nil {
+				return errors.Wrapf(err, "unable to write the private variables of app %q to the secret storage", appName)
+			}
+		}
+		return nil
+	}
+	return removeOld, rollback, nil
 }
 
 // envWithSecrets returns a copy of the app envs with the values of the

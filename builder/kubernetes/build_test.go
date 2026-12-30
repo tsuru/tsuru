@@ -1244,6 +1244,40 @@ func (s *S) TestBuildJob_BuildWithJobEnvVars(c *check.C) {
 	c.Assert(newImageDst, check.Equals, "tsuru.io/job-myjob:latest")
 }
 
+func (s *S) TestBuildJob_BuildWithJobEnvVarsFromSecretStorage(c *check.C) {
+	s.mockService.JobService.OnBaseImageName = func(ctx context.Context, j *job.Job) (string, error) {
+		return "tsuru.io/job-myjob:latest", nil
+	}
+	_, _, rollback := s.mock.DefaultReactions(c)
+	defer rollback()
+
+	s.mockService.Secret.Disabled = false
+	err := s.mockService.Secret.Put(context.TODO(), "jobs/myjob", secret.Values{"PRIV": "s3cret"})
+	c.Assert(err, check.IsNil)
+	s.mockService.JobService.OnGetEnvs = func(j *job.Job) map[string]bindTypes.EnvVar {
+		return map[string]bindTypes.EnvVar{"PRIV": j.Spec.Envs[0]}
+	}
+
+	var gotEnvs map[string]string
+	s.clusterClient.CustomData[buildServiceAddressKey] = setupBuildServer(s.t, &fakeBuildServer{
+		OnBuild: func(req *buildpb.BuildRequest, stream buildpb.Build_BuildServer) error {
+			gotEnvs = req.GetJob().GetEnvVars()
+			return stream.Send(&buildpb.BuildResponse{Data: &buildpb.BuildResponse_TsuruConfig{TsuruConfig: &buildpb.TsuruConfig{}}})
+		},
+	})
+
+	buildJob := &job.Job{
+		Name:          "myjob",
+		Spec:          job.JobSpec{Envs: []bindTypes.EnvVar{{Name: "PRIV"}}},
+		SecretStorage: &secret.Marker{Backend: "vault", Pruned: true},
+	}
+	_, err = s.b.BuildJob(context.TODO(), buildJob, builder.BuildOpts{Dockerfile: "FROM busybox", Output: &bytes.Buffer{}})
+	c.Assert(err, check.IsNil)
+	c.Assert(gotEnvs, check.DeepEquals, map[string]string{"PRIV": "s3cret"})
+	// the job of the caller keeps no value, so a save of it cannot leak one
+	c.Assert(buildJob.Spec.Envs[0].Value, check.Equals, "")
+}
+
 func (s *S) TestBuildJob_BuildDockerfileWithContext(c *check.C) {
 	s.mockService.JobService.OnBaseImageName = func(ctx context.Context, j *job.Job) (string, error) {
 		reg := imagetypes.ImageRegistry("tsuru.io")

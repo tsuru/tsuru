@@ -792,11 +792,11 @@ func getJobEnv(w http.ResponseWriter, r *http.Request, t auth.Token) error {
 		return permission.ErrUnauthorized
 	}
 
-	job, err = provision.ResolveJobSecrets(ctx, job)
+	jobWithSecrets, err := provision.ResolveJobSecrets(ctx, job)
 	if err != nil {
 		return err
 	}
-	return filterJobEnvVars(ctx, w, job, variables)
+	return filterJobEnvVars(ctx, w, jobWithSecrets, variables)
 }
 
 func filterJobEnvVars(ctx stdContext.Context, w http.ResponseWriter, job *jobTypes.Job, variables []string) error {
