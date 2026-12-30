@@ -393,12 +393,18 @@ func (s *S) TestProvisionerEnsureJobFromSecretStorage(c *check.C) {
 	kept, err := s.client.CoreV1().Secrets("default").Get(ctx, "tsuru-job-myjob", metav1.GetOptions{})
 	require.NoError(s.t, err)
 	require.Equal(s.t, k8sSecret.Data, kept.Data)
-	// with no Secret in the cluster, EnsureJob fails and creates none
+	// with no Secret in the cluster, EnsureJob fails, creates none, and
+	// does not change the CronJob
 	err = s.client.CoreV1().Secrets("default").Delete(ctx, "tsuru-job-myjob", metav1.DeleteOptions{})
 	require.NoError(s.t, err)
+	j.Spec.Schedule = "0 0 * * *"
 	require.ErrorContains(s.t, s.p.EnsureJob(ctx, j), `the cluster has no Secret "tsuru-job-myjob" to keep`)
 	_, err = s.client.CoreV1().Secrets("default").Get(ctx, "tsuru-job-myjob", metav1.GetOptions{})
 	require.True(s.t, k8sErrors.IsNotFound(err))
+	unchanged, err := s.client.BatchV1().CronJobs("default").Get(ctx, "myjob-1cec0fa1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.Equal(s.t, "* * * * *", unchanged.Spec.Schedule)
+	j.Spec.Schedule = "* * * * *"
 	s.mockService.Secret.GetErr = nil
 
 	// with disable-secrets the values go inline in the pod spec

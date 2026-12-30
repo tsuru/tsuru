@@ -3467,10 +3467,18 @@ func (s *S) TestServiceManagerDeployServiceFromSecretStorage(c *check.C) {
 	k8sSecret, err = secrets.Get(context.TODO(), appSecretPrefix+"myapp-p1", metav1.GetOptions{})
 	require.NoError(s.t, err)
 	require.Equal(s.t, []byte("s3cret"), k8sSecret.Data["PRIV"])
-	// with no Secret in the cluster, the deploy fails
+	// with no Secret in the cluster, the deploy is refused: it creates no
+	// Secret and does not change the Deployment
 	err = secrets.Delete(context.TODO(), appSecretPrefix+"myapp-p1", metav1.DeleteOptions{})
 	require.NoError(s.t, err)
+	a.Env["NEW"] = bindTypes.EnvVar{Name: "NEW", Value: "1", Public: true}
 	require.ErrorContains(s.t, run(), `the cluster has no Secret "tsuru-app-myapp-p1" to keep`)
+	_, err = secrets.Get(context.TODO(), appSecretPrefix+"myapp-p1", metav1.GetOptions{})
+	require.True(s.t, k8sErrors.IsNotFound(err))
+	refused, err := s.client.Clientset.AppsV1().Deployments(ns).Get(context.TODO(), "myapp-p1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.NotContains(s.t, refused.Spec.Template.Spec.Containers[0].Env, apiv1.EnvVar{Name: "NEW", Value: "1"})
+	delete(a.Env, "NEW")
 	s.mockService.Secret.GetErr = nil
 
 	// with disable-secrets the values go inline in the pod spec

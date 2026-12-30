@@ -361,13 +361,6 @@ func ensureSecretForJob(ctx context.Context, client *ClusterClient, job *jobType
 	if !oldSecretNotFound && err != nil {
 		return nil, errors.WithStack(err)
 	}
-	if job.SecretStorage.IsUnresolved() {
-		// the job has no values, so the Secret in the cluster stays as it is
-		if oldSecretNotFound {
-			return nil, errors.Errorf("the secret storage is unavailable and the cluster has no Secret %q to keep", secretName)
-		}
-		return oldSecret, nil
-	}
 
 	secret := apiv1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -430,6 +423,16 @@ func (p *kubernetesProvisioner) EnsureJob(ctx context.Context, job *jobTypes.Job
 	if err != nil {
 		return err
 	}
+	// unresolved: the secret storage failed, so the job has no private values
+	// and the Secret of the cluster keeps them
+	unresolved := jobWithSecrets.SecretStorage.IsUnresolved()
+	if unresolved {
+		// refuse the job before any change, if the cluster has no Secret
+		err = requireJobSecret(ctx, client, job)
+		if err != nil {
+			return err
+		}
+	}
 	err = ensureServiceAccountForJob(ctx, client, *jobWithSecrets)
 	if err != nil {
 		return err
@@ -440,12 +443,26 @@ func (p *kubernetesProvisioner) EnsureJob(ctx context.Context, job *jobTypes.Job
 		return err
 	}
 
+	if unresolved {
+		// nothing to write: the Secret stays as it is
+		return nil
+	}
 	_, err = ensureSecretForJob(ctx, client, jobWithSecrets)
 	if err != nil {
 		return err
 	}
 
 	return nil
+}
+
+// requireJobSecret fails if the cluster has no Secret of the job.
+func requireJobSecret(ctx context.Context, client *ClusterClient, job *jobTypes.Job) error {
+	secretName := jobSecretPrefix + job.Name
+	_, err := client.CoreV1().Secrets(client.PoolNamespace(job.Pool)).Get(ctx, secretName, metav1.GetOptions{})
+	if k8sErrors.IsNotFound(err) {
+		return errors.Errorf("the secret storage is unavailable and the cluster has no Secret %q to keep, try again when the secret storage is available", secretName)
+	}
+	return errors.WithStack(err)
 }
 
 func (p *kubernetesProvisioner) TriggerCron(ctx context.Context, job *jobTypes.Job, pool string) error {

@@ -623,7 +623,7 @@ func ensureAppSecret(ctx context.Context, opts *ensureAppSecretOptions) (*apiv1.
 	if opts.app.SecretStorage.IsUnresolved() {
 		// the app has no values, so the Secret in the cluster stays as it is
 		if oldSecret == nil {
-			return nil, errors.Errorf("the secret storage is unavailable and the cluster has no Secret %q to keep", opts.secretName)
+			return nil, errors.Errorf("the secret storage is unavailable and the cluster has no Secret %q to keep, try again when the secret storage is available", opts.secretName)
 		}
 		return oldSecret, nil
 	}
