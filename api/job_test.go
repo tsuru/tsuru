@@ -21,6 +21,7 @@ import (
 	"github.com/tsuru/tsuru/auth"
 	"github.com/tsuru/tsuru/db/storagev2"
 	"github.com/tsuru/tsuru/event/eventtest"
+	"github.com/tsuru/tsuru/job"
 	"github.com/tsuru/tsuru/permission"
 	"github.com/tsuru/tsuru/permission/permissiontest"
 	"github.com/tsuru/tsuru/provision"
@@ -2383,6 +2384,128 @@ func (s *S) TestGetEnvsAllJobEnvs(c *check.C) {
 		}
 	}
 	c.Assert(recorder.Header().Get("Content-Type"), check.Equals, "application/json")
+}
+
+// changeAfterFirstLoadJobService runs change one time, after the first load of
+// a job. So the copy of that load is out of date when the caller uses it.
+type changeAfterFirstLoadJobService struct {
+	jobTypes.JobService
+	change func()
+}
+
+func (s *changeAfterFirstLoadJobService) GetByName(ctx context.Context, name string) (*jobTypes.Job, error) {
+	j, err := s.JobService.GetByName(ctx, name)
+	if change := s.change; change != nil {
+		s.change = nil
+		change()
+	}
+	return j, err
+}
+
+// serveWhileJobMigrates sends the request to a job that an env write migrates,
+// with secrets:prune-mongodb, between the first load of the handler and its
+// event. The job is bound to the instance my-mysql of the service mysql, and
+// the instance other-mysql is free. The handler must not save its old copy
+// over the migrated job.
+func (s *S) serveWhileJobMigrates(c *check.C, method, url, contentType, body string) {
+	ctx := context.TODO()
+	oldProvisioner := provision.DefaultProvisioner
+	defer func() { provision.DefaultProvisioner = oldProvisioner }()
+	provision.DefaultProvisioner = "jobProv"
+	provision.Register("jobProv", func() (provision.Provisioner, error) {
+		return &provisiontest.JobProvisioner{FakeProvisioner: provisiontest.ProvisionerInstance}, nil
+	})
+	defer provision.Unregister("jobProv")
+	err := pool.AddPool(ctx, pool.AddPoolOptions{Name: "pool1", Default: false, Public: true})
+	c.Assert(err, check.IsNil)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "PUT" {
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"DATABASE_USER":"root"}`))
+		}
+	}))
+	defer ts.Close()
+	err = service.Create(ctx, service.Service{Name: "mysql", Endpoint: map[string]string{"production": ts.URL}, Password: "secret", OwnerTeams: []string{s.team.Name}})
+	c.Assert(err, check.IsNil)
+
+	s.mockService.Secret.Disabled = false
+	config.Set("secrets:prune-mongodb", true)
+	defer config.Unset("secrets:prune-mongodb")
+	j := jobTypes.Job{
+		Name:      "test-job",
+		Pool:      "pool1",
+		TeamOwner: s.team.Name,
+		Spec: jobTypes.JobSpec{
+			Schedule: "* * * * *",
+			ServiceEnvs: []bindTypes.ServiceEnvVar{
+				{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, InstanceName: "my-mysql", ServiceName: "mysql"},
+			},
+		},
+		DeployOptions: &jobTypes.DeployOptions{Kind: provTypes.DeployImage, Image: "busybox:1.28"},
+	}
+	user, _ := auth.ConvertOldUser(s.user, nil)
+	err = servicemanager.Job.CreateJob(ctx, &j, user)
+	c.Assert(err, check.IsNil)
+	serviceInstancesCollection, err := storagev2.ServiceInstancesCollection()
+	c.Assert(err, check.IsNil)
+	_, err = serviceInstancesCollection.InsertMany(ctx, []any{
+		service.ServiceInstance{Name: "my-mysql", ServiceName: "mysql", Teams: []string{s.team.Name}, Jobs: []string{j.Name}},
+		service.ServiceInstance{Name: "other-mysql", ServiceName: "mysql", Teams: []string{s.team.Name}},
+	})
+	c.Assert(err, check.IsNil)
+
+	jobService := servicemanager.Job
+	defer func() { servicemanager.Job = jobService }()
+	servicemanager.Job = &changeAfterFirstLoadJobService{JobService: jobService, change: func() {
+		current, getErr := jobService.GetByName(ctx, j.Name)
+		c.Assert(getErr, check.IsNil)
+		setErr := job.SetEnvs(ctx, current, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+		c.Assert(setErr, check.IsNil)
+	}}
+
+	request, err := http.NewRequest(method, url, strings.NewReader(body))
+	c.Assert(err, check.IsNil)
+	request.Header.Set("Content-Type", contentType)
+	request.Header.Set("Authorization", "bearer "+s.token.GetValue())
+	recorder := httptest.NewRecorder()
+	s.testServer.ServeHTTP(recorder, request)
+	c.Assert(recorder.Code < http.StatusBadRequest, check.Equals, true, check.Commentf("status %d: %s", recorder.Code, recorder.Body.String()))
+
+	// the job is still migrated, and it still has the variable of the env write
+	got, err := jobService.GetByName(ctx, j.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(got.SecretStorage, check.DeepEquals, &secret.Marker{Pruned: true})
+	resolved, err := provision.ResolveJobSecrets(ctx, got)
+	c.Assert(err, check.IsNil)
+	envs := map[string]string{}
+	for _, e := range resolved.Spec.Envs {
+		envs[e.Name] = e.Value
+	}
+	c.Assert(envs["PRIV"], check.Equals, "s3cret")
+}
+
+const formContentType = "application/x-www-form-urlencoded"
+
+func (s *S) TestSetJobEnvKeepsJobThatMigratedAfterTheFirstLoad(c *check.C) {
+	v, err := form.EncodeToValues(&apiTypes.Envs{Envs: []apiTypes.Env{{Name: "OTHER", Value: "1"}}})
+	c.Assert(err, check.IsNil)
+	s.serveWhileJobMigrates(c, "POST", "/jobs/test-job/env", formContentType, v.Encode())
+}
+
+func (s *S) TestUnsetJobEnvKeepsJobThatMigratedAfterTheFirstLoad(c *check.C) {
+	s.serveWhileJobMigrates(c, "DELETE", "/jobs/test-job/env?env=OTHER", formContentType, "")
+}
+
+func (s *S) TestUpdateJobKeepsJobThatMigratedAfterTheFirstLoad(c *check.C) {
+	s.serveWhileJobMigrates(c, "PUT", "/jobs/test-job", "application/json", `{"name":"test-job","description":"new description"}`)
+}
+
+func (s *S) TestBindJobKeepsJobThatMigratedAfterTheFirstLoad(c *check.C) {
+	s.serveWhileJobMigrates(c, "PUT", "/services/mysql/instances/other-mysql/jobs/test-job", formContentType, "")
+}
+
+func (s *S) TestUnbindJobKeepsJobThatMigratedAfterTheFirstLoad(c *check.C) {
+	s.serveWhileJobMigrates(c, "DELETE", "/services/mysql/instances/my-mysql/jobs/test-job", formContentType, "")
 }
 
 func (s *S) TestGetJobEnvFromSecretStorage(c *check.C) {
