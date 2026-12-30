@@ -3429,14 +3429,10 @@ func (s *S) TestServiceManagerDeployServiceFromSecretStorage(c *check.C) {
 		Env:           map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV"}},
 		SecretStorage: &secretTypes.Marker{Backend: "vault", Pruned: true},
 	}
-	err := app.CreateApp(context.TODO(), a, s.user)
+	// app creation reads the storage, then writes it with its own two private variables
+	err := s.mockService.Secret.Put(context.TODO(), "apps/myapp", secretTypes.Values{"PRIV": "s3cret"})
 	require.NoError(s.t, err)
-	err = s.mockService.Secret.Put(context.TODO(), "apps/myapp", secretTypes.Values{
-		"PRIV": "s3cret",
-		// app creation stores these two as private variables
-		"TSURU_APPNAME": a.Name,
-		"TSURU_APPDIR":  appTypes.DefaultAppDir,
-	})
+	err = app.CreateApp(context.TODO(), a, s.user)
 	require.NoError(s.t, err)
 	version := newCommittedVersion(c, a, map[string][]string{
 		"p1": {"cm1"},

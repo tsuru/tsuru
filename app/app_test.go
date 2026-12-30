@@ -47,6 +47,7 @@ import (
 	provTypes "github.com/tsuru/tsuru/types/provision"
 	"github.com/tsuru/tsuru/types/quota"
 	routerTypes "github.com/tsuru/tsuru/types/router"
+	"github.com/tsuru/tsuru/types/secret"
 	volumeTypes "github.com/tsuru/tsuru/types/volume"
 	mongoBSON "go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo/options"
@@ -1238,6 +1239,198 @@ func (s *S) TestSetEnvsValidation(c *check.C) {
 		} else {
 			c.Check(err, check.ErrorMatches, fmt.Sprintf("Invalid environment variable name: '%s'", test.envName))
 		}
+	}
+}
+
+func (s *S) TestSetEnvsSecretStorageDualWrite(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	config.Set("secrets:storage", "vault")
+	defer config.Unset("secrets:storage")
+	a := appTypes.App{
+		Name: "myapp",
+		ServiceEnvs: []bindTypes.ServiceEnvVar{
+			{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+			{EnvVar: bindTypes.EnvVar{Name: "DATABASE_PORT", Value: "3306", Public: true}, ServiceName: "service", InstanceName: "instance"},
+		},
+		TeamOwner: s.team.Name,
+	}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	// CreateApp saves the envs of tsuru in another copy of the app
+	dbApp, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = SetEnvs(ctx, dbApp, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{
+		{Name: "PRIV", Value: "s3cret"},
+		{Name: "PUB", Value: "visible", Public: true},
+	}})
+	c.Assert(err, check.IsNil)
+
+	values, err := s.mockService.Secret.Get(ctx, "apps/myapp")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{
+		"PRIV":          "s3cret",
+		"TSURU_APPNAME": "myapp",
+		"TSURU_APPDIR":  appTypes.DefaultAppDir,
+	})
+	values, err = s.mockService.Secret.Get(ctx, "apps/myapp/services/service/instance")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"DATABASE_HOST": "localhost"})
+
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.SecretStorage, check.DeepEquals, &secret.Marker{Backend: "vault", Pruned: false})
+	c.Assert(dbApp.Env["PRIV"].Value, check.Equals, "s3cret")
+	c.Assert(dbApp.Env["PUB"].Value, check.Equals, "visible")
+	c.Assert(dbApp.ServiceEnvs[0].Value, check.Equals, "localhost")
+}
+
+func (s *S) TestSetEnvsSecretStorageKeepsBindOfNewerCopy(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	a := appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	// the env write loads its copy of the app before the bind finishes
+	oldCopy, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	newCopy, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = AddInstance(ctx, newCopy, bindTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+
+	err = SetEnvs(ctx, oldCopy, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+	c.Assert(err, check.IsNil)
+	dbApp, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.ServiceEnvs, check.HasLen, 1)
+	c.Assert(dbApp.ServiceEnvs[0].Value, check.Equals, "localhost")
+}
+
+func (s *S) TestSetEnvsSecretStoragePrune(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	config.Set("secrets:prune-mongodb", true)
+	defer config.Unset("secrets:prune-mongodb")
+	a := appTypes.App{
+		Name: "myapp",
+		ServiceEnvs: []bindTypes.ServiceEnvVar{
+			{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+			{EnvVar: bindTypes.EnvVar{Name: "DATABASE_PORT", Value: "3306", Public: true}, ServiceName: "service", InstanceName: "instance"},
+		},
+		TeamOwner: s.team.Name,
+	}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	// CreateApp saves the envs of tsuru in another copy of the app
+	dbApp, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = SetEnvs(ctx, dbApp, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{
+		{Name: "PRIV", Value: "s3cret"},
+		{Name: "PUB", Value: "visible", Public: true},
+	}})
+	c.Assert(err, check.IsNil)
+
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.SecretStorage, check.DeepEquals, &secret.Marker{Pruned: true})
+	c.Assert(dbApp.Env["PRIV"], check.DeepEquals, bindTypes.EnvVar{Name: "PRIV"})
+	c.Assert(dbApp.Env["TSURU_APPNAME"].Value, check.Equals, "")
+	c.Assert(dbApp.Env["PUB"].Value, check.Equals, "visible")
+	c.Assert(dbApp.ServiceEnvs[0].Value, check.Equals, "")
+	c.Assert(dbApp.ServiceEnvs[1].Value, check.Equals, "3306")
+
+	// a write to a pruned app keeps the values that it does not change
+	err = SetEnvs(ctx, dbApp, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "OTHER", Value: "0ther"}}})
+	c.Assert(err, check.IsNil)
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = UnsetEnvs(ctx, dbApp, bindTypes.UnsetEnvArgs{VariableNames: []string{"OTHER"}})
+	c.Assert(err, check.IsNil)
+	values, err := s.mockService.Secret.Get(ctx, "apps/myapp")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{
+		"PRIV":          "s3cret",
+		"TSURU_APPNAME": "myapp",
+		"TSURU_APPDIR":  appTypes.DefaultAppDir,
+	})
+	values, err = s.mockService.Secret.Get(ctx, "apps/myapp/services/service/instance")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"DATABASE_HOST": "localhost"})
+
+	// without prune, the next write puts the values in the database again
+	config.Set("secrets:prune-mongodb", false)
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	err = SetEnvs(ctx, dbApp, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PUB", Value: "changed", Public: true}}})
+	c.Assert(err, check.IsNil)
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.SecretStorage, check.DeepEquals, &secret.Marker{Pruned: false})
+	c.Assert(dbApp.Env["PRIV"].Value, check.Equals, "s3cret")
+	c.Assert(dbApp.ServiceEnvs[0].Value, check.Equals, "localhost")
+}
+
+func (s *S) TestSetEnvsSecretStorageDisabledAfterMigration(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	a := appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	dbApp, err := GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.SecretStorage, check.NotNil)
+
+	// after a dual write, the database is the source again
+	s.mockService.Secret.Disabled = true
+	err = SetEnvs(ctx, dbApp, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+	c.Assert(err, check.IsNil)
+	dbApp, err = GetByName(ctx, a.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(dbApp.SecretStorage, check.IsNil)
+	c.Assert(dbApp.Env["PRIV"].Value, check.Equals, "s3cret")
+
+	// a pruned app cannot be written without the storage
+	dbApp.SecretStorage = &secret.Marker{Backend: "vault", Pruned: true}
+	err = SetEnvs(ctx, dbApp, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "changed"}}})
+	c.Assert(err, check.ErrorMatches, `.*secret storage "vault", which is not configured`)
+	err = UnsetEnvs(ctx, dbApp, bindTypes.UnsetEnvArgs{VariableNames: []string{"PRIV"}})
+	c.Assert(err, check.ErrorMatches, `.*secret storage "vault", which is not configured`)
+}
+
+func (s *S) TestEnvWriteRepairsValueMissingInSecretStorage(c *check.C) {
+	ctx := context.Background()
+	s.mockService.Secret.Disabled = false
+	a := appTypes.App{Name: "myapp", TeamOwner: s.team.Name}
+	err := CreateApp(ctx, &a, s.user)
+	c.Assert(err, check.IsNil)
+	withoutValues := secret.Values{"TSURU_APPNAME": "myapp", "TSURU_APPDIR": appTypes.DefaultAppDir}
+	writes := map[string]func(*appTypes.App) error{
+		"GONE": func(app *appTypes.App) error {
+			return UnsetEnvs(ctx, app, bindTypes.UnsetEnvArgs{VariableNames: []string{"GONE"}})
+		},
+		"GONE_MANAGED": func(app *appTypes.App) error {
+			return SetEnvs(ctx, app, bindTypes.SetEnvArgs{ManagedBy: "terraform", PruneUnused: true})
+		},
+	}
+	for name, write := range writes {
+		dbApp, err := GetByName(ctx, a.Name)
+		c.Assert(err, check.IsNil)
+		err = SetEnvs(ctx, dbApp, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: name, Value: "s3cret", ManagedBy: "terraform"}}})
+		c.Assert(err, check.IsNil)
+		// an earlier removal reached the storage, but not the database
+		err = s.mockService.Secret.Put(ctx, "apps/myapp", withoutValues)
+		c.Assert(err, check.IsNil)
+
+		dbApp, err = GetByName(ctx, a.Name)
+		c.Assert(err, check.IsNil)
+		c.Assert(write(dbApp), check.IsNil)
+		dbApp, err = GetByName(ctx, a.Name)
+		c.Assert(err, check.IsNil)
+		_, ok := dbApp.Env[name]
+		c.Assert(ok, check.Equals, false)
 	}
 }
 

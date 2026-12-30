@@ -637,6 +637,11 @@ func updateApp(w http.ResponseWriter, r *http.Request, t auth.Token) (err error)
 		return err
 	}
 	defer func() { evt.Done(ctx, err) }()
+	// the app can change while event.New waits for the lock, so load it again
+	a, err = app.GetByName(ctx, appName)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := evt.CancelableContext(ctx)
 	defer cancel()
 	keepAliveWriter := tsuruIo.NewKeepAliveWriter(w, 30*time.Second, "")
@@ -1118,6 +1123,11 @@ func setAppEnv(w http.ResponseWriter, r *http.Request, t auth.Token) (err error)
 		return err
 	}
 	defer func() { evt.Done(ctx, err) }()
+	// the app can change while event.New waits for the lock, so load it again
+	a, err = app.GetByName(ctx, appName)
+	if err != nil {
+		return err
+	}
 	envs := map[string]string{}
 	variables := []bindTypes.EnvVar{}
 	for _, v := range e.Envs {
@@ -1238,6 +1248,11 @@ func unsetAppEnv(w http.ResponseWriter, r *http.Request, t auth.Token) (err erro
 		return err
 	}
 	defer func() { evt.Done(ctx, err) }()
+	// the app can change while event.New waits for the lock, so load it again
+	a, err = app.GetByName(ctx, appName)
+	if err != nil {
+		return err
+	}
 	w.Header().Set("Content-Type", "application/x-json-stream")
 	keepAliveWriter := tsuruIo.NewKeepAliveWriter(w, 30*time.Second, "")
 	defer keepAliveWriter.Stop()
