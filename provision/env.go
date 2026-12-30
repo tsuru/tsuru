@@ -292,13 +292,16 @@ func deleteOwnerSecrets(ctx context.Context, kind secretKind, owner string, serv
 	for _, e := range serviceEnvs {
 		paths[secretServicePath(kind, owner, e.ServiceName, e.InstanceName)] = true
 	}
+	// The owner is gone from the database, so no later call deletes a path
+	// that stays. Try every path, and return the first error.
+	var firstErr error
 	for path := range paths {
 		err := servicemanager.Secret.Delete(ctx, path)
-		if err != nil {
-			return errors.Wrapf(err, "unable to remove the private variables of %s %q from the secret storage", kind.singular(), owner)
+		if err != nil && firstErr == nil {
+			firstErr = errors.Wrapf(err, "unable to remove the private variables of %s %q from the secret storage", kind.singular(), owner)
 		}
 	}
-	return nil
+	return firstErr
 }
 
 func deleteBindSecrets(ctx context.Context, kind secretKind, owner, serviceName, instanceName string) error {

@@ -382,6 +382,18 @@ func (s *S) TestDeleteAppAndJobSecrets(c *check.C) {
 	c.Assert(err, check.ErrorMatches, `unable to remove the private variables of job "myjob" from the secret storage: storage down`)
 	c.Assert(left(), check.DeepEquals, paths)
 
+	// one delete that fails does not stop the delete of the other paths
+	storage.DeleteErr, storage.FailDeleteCall = nil, 1
+	err = provision.DeleteAppSecrets(ctx, a)
+	c.Assert(err, check.ErrorMatches, `unable to remove the private variables of app "myapp" from the secret storage: storage down`)
+	c.Assert(left(), check.HasLen, 4)
+
+	// the error is the one of the first delete that fails
+	fill()
+	storage.FailDeleteCall, storage.DeleteErr = 1, errors.New("later error")
+	err = provision.DeleteAppSecrets(ctx, a)
+	c.Assert(err, check.ErrorMatches, `.*: storage down`)
+
 	storage.DeleteErr = nil
 	c.Assert(provision.DeleteAppSecrets(ctx, a), check.IsNil)
 	c.Assert(left(), check.DeepEquals, paths[3:])
