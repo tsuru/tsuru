@@ -50,6 +50,7 @@ import (
 	"github.com/tsuru/tsuru/provision/pool"
 	"github.com/tsuru/tsuru/router"
 	"github.com/tsuru/tsuru/router/rebuild"
+	"github.com/tsuru/tsuru/secret"
 	"github.com/tsuru/tsuru/servicemanager"
 	"github.com/tsuru/tsuru/storage"
 	"github.com/tsuru/tsuru/tag"
@@ -148,6 +149,10 @@ func setupServices() error {
 	servicemanager.Webhook, err = webhook.WebhookService()
 	if err != nil {
 		return errors.Wrapf(err, "could not initialize webhook service")
+	}
+	servicemanager.Secret, err = secret.SecretService()
+	if err != nil {
+		return errors.Wrapf(err, "could not initialize secret storage")
 	}
 	servicemanager.Cluster, err = cluster.ClusterService()
 	if err != nil {
