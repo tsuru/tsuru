@@ -28,39 +28,6 @@ var (
 	K            = NewCommand("kubectl").WithArgs("--context=minikube").WithArgs
 	platforms    = []string{}
 	provisioners = []string{"kubernetes"}
-	flows        = []ExecFlow{
-		platformsToInstall(),
-		targetTest(),
-		loginTest(),
-		quotaTest(),
-		teamTest(),
-		poolAdd(),
-		platformAdd(),
-		jobCreate(),
-		jobDeploy(),
-		jobTrigger(),
-		jobLogs(),
-		jobUpdate(),
-		jobEnvSet(),
-		jobList(),
-		exampleApps(),
-		unitAddRemove(),
-		deployWithAutoscale(),
-		testCases(),
-		testApps(),
-		serviceImageSetup(),
-		serviceCreate(),
-		serviceGeneralFlow(),
-		serviceBind(),
-		serviceFineGrainedPermissionsFlow(),
-		serviceFineGrainedPermissionsSharedActionsFlow(),
-		appRouters(),
-		appVersions(),
-		multiversionRollbackTest(),
-		multiversionRollbackOverrideTest(),
-		multiversionRoutableStopStartTest(),
-		swapAutoScaleTest(),
-	}
 )
 
 func platformsToInstall() ExecFlow {
@@ -735,6 +702,8 @@ func (s *S) TestBase(c *check.C) {
 	if s.env == nil {
 		return
 	}
+	flows, err := selectFlows(s.env.Get("shard"))
+	c.Assert(err, check.IsNil)
 	var executedFlows []*ExecFlow
 	defer func() {
 		for i := len(executedFlows) - 1; i >= 0; i-- {
