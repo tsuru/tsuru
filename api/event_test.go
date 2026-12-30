@@ -426,6 +426,14 @@ func (s *EventSuite) TestEventInfoPermission(c *check.C) {
 }
 
 func (s *EventSuite) TestEventInfoPermissionWithSensitiveData(c *check.C) {
+	s.checkEventInfoWithSensitiveData(c, permission.PermAppDeploy)
+}
+
+func (s *EventSuite) TestEventInfoOfBuildWithSensitiveData(c *check.C) {
+	s.checkEventInfoWithSensitiveData(c, permission.PermAppBuild)
+}
+
+func (s *EventSuite) checkEventInfoWithSensitiveData(c *check.C, kind *permTypes.PermissionScheme) {
 	config.Set("events:suppress-sensitive-envs", true)
 	defer config.Unset("events:suppress-sensitive-envs")
 	_, token := permissiontest.CustomUserWithPermission(c, nativeScheme, "myuser", permTypes.Permission{
@@ -435,7 +443,7 @@ func (s *EventSuite) TestEventInfoPermissionWithSensitiveData(c *check.C) {
 	evt, err := event.New(context.TODO(), &event.Opts{
 		Target:     eventTypes.Target{Type: eventTypes.TargetTypeApp, Value: "aha"},
 		Owner:      s.token,
-		Kind:       permission.PermAppDeploy,
+		Kind:       kind,
 		Allowed:    event.Allowed(permission.PermAppReadEvents, permission.Context(permTypes.CtxTeam, s.team.Name)),
 		CustomData: s.generateEventCustomData("aha"),
 	})

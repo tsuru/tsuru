@@ -290,7 +290,9 @@ func suppressSensitiveEnvs(e *event.Event) error {
 	if supressEnabled, _ := config.GetBool("events:suppress-sensitive-envs"); !supressEnabled {
 		return nil
 	}
-	if e.Kind.Name != permission.PermAppDeploy.FullName() || len(e.StartCustomData.Value) == 0 {
+	// deploy and build events persist the full app
+	isDeployOrBuild := e.Kind.Name == permission.PermAppDeploy.FullName() || e.Kind.Name == permission.PermAppBuild.FullName()
+	if !isDeployOrBuild || len(e.StartCustomData.Value) == 0 {
 		return nil
 	}
 
