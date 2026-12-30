@@ -426,7 +426,7 @@ func updateJob(w http.ResponseWriter, r *http.Request, t auth.Token) (err error)
 	defer func() {
 		evt.Done(ctx, err)
 	}()
-	// the job can change while event.New waits for the lock, so load it again
+	// the job can change between the first load and the lock, so load it again
 	oldJob, err = getJob(ctx, name)
 	if err != nil {
 		return err
@@ -668,7 +668,7 @@ func bindJobServiceInstance(w http.ResponseWriter, r *http.Request, t auth.Token
 		return err
 	}
 	defer func() { evt.Done(ctx, err) }()
-	// the job can change while event.New waits for the lock, so load it again
+	// the job can change between the first load and the lock, so load it again
 	j, err = getJob(ctx, jobName)
 	if err != nil {
 		return err
@@ -753,7 +753,7 @@ func unbindJobServiceInstance(w http.ResponseWriter, r *http.Request, t auth.Tok
 		return err
 	}
 	defer func() { evt.Done(ctx, err) }()
-	// the job can change while event.New waits for the lock, so load it again
+	// the job can change between the first load and the lock, so load it again
 	j, err = getJob(ctx, jobName)
 	if err != nil {
 		return err
@@ -900,7 +900,7 @@ func setJobEnv(w http.ResponseWriter, r *http.Request, t auth.Token) (err error)
 		return err
 	}
 	defer func() { evt.Done(ctx, err) }()
-	// the job can change while event.New waits for the lock, so load it again
+	// the job can change between the first load and the lock, so load it again
 	j, err = getJob(ctx, jobName)
 	if err != nil {
 		return err
@@ -987,7 +987,7 @@ func unsetJobEnv(w http.ResponseWriter, r *http.Request, t auth.Token) (err erro
 		return err
 	}
 	defer func() { evt.Done(ctx, err) }()
-	// the job can change while event.New waits for the lock, so load it again
+	// the job can change between the first load and the lock, so load it again
 	j, err = getJob(ctx, jobName)
 	if err != nil {
 		return err
