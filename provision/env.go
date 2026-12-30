@@ -364,9 +364,7 @@ func serviceEnvsWithSecrets(ctx context.Context, kind secretKind, owner string, 
 	return envs, nil
 }
 
-// storageGetError is an error of Get on the secret storage in the read path.
-// It is the only error that starts the fallback, see
-// ResolveAppSecretsWithFallback.
+// storageGetError is a failed Get of the read path, which starts the fallback.
 type storageGetError struct{ error }
 
 func (e storageGetError) Unwrap() error { return e.error }

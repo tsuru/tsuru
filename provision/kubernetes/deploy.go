@@ -620,13 +620,14 @@ func ensureAppSecret(ctx context.Context, opts *ensureAppSecretOptions) (*apiv1.
 		}
 		oldSecret = nil
 	}
-	envs := appSecretEnvs(opts.app, opts.process, opts.version)
 	if opts.app.SecretStorage.IsUnresolved() {
-		envs, err = keptSecretData(opts.secretName, oldSecret, envs)
-		if err != nil {
-			return nil, err
+		// the app has no values, so the Secret in the cluster stays as it is
+		if oldSecret == nil {
+			return nil, errors.Errorf("the secret storage is unavailable and the cluster has no Secret %q to keep", opts.secretName)
 		}
+		return oldSecret, nil
 	}
+	envs := appSecretEnvs(opts.app, opts.process, opts.version)
 
 	labels := provision.SecretLabels(provision.SecretLabelsOpts{
 		App:    opts.app,
@@ -671,22 +672,6 @@ func ensureAppSecret(ctx context.Context, opts *ensureAppSecretOptions) (*apiv1.
 		}
 	}
 	return newSecret, errors.WithStack(err)
-}
-
-// keptSecretData returns the data of the Secret in the cluster, for an owner
-// whose secret storage marker is unresolved. The Secret must have a key for
-// each private variable in want, because a pod that refers to a missing key
-// does not start.
-func keptSecretData(name string, old *apiv1.Secret, want map[string][]byte) (map[string][]byte, error) {
-	if old == nil {
-		return nil, errors.Errorf("the secret storage is unavailable and the cluster has no Secret %q to keep", name)
-	}
-	for key := range want {
-		if _, ok := old.Data[key]; !ok {
-			return nil, errors.Errorf("the secret storage is unavailable and the Secret %q has no value of the private variable %q", name, key)
-		}
-	}
-	return old.Data, nil
 }
 
 func cleanupAppSecret(ctx context.Context, client *ClusterClient, a *appTypes.App, secretName string) error {

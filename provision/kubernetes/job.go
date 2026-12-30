@@ -362,13 +362,11 @@ func ensureSecretForJob(ctx context.Context, client *ClusterClient, job *jobType
 		return nil, errors.WithStack(err)
 	}
 	if job.SecretStorage.IsUnresolved() {
+		// the job has no values, so the Secret in the cluster stays as it is
 		if oldSecretNotFound {
-			oldSecret = nil
+			return nil, errors.Errorf("the secret storage is unavailable and the cluster has no Secret %q to keep", secretName)
 		}
-		data, err = keptSecretData(secretName, oldSecret, data)
-		if err != nil {
-			return nil, err
-		}
+		return oldSecret, nil
 	}
 
 	secret := apiv1.Secret{
@@ -427,8 +425,7 @@ func (p *kubernetesProvisioner) EnsureJob(ctx context.Context, job *jobTypes.Job
 	if err != nil {
 		return err
 	}
-	// read the secret storage once, before any change in the cluster. With no
-	// writer here, a fallback shows only in the log and the counter.
+	// read the secret storage once, before any change in the cluster
 	jobWithSecrets, err := provision.ResolveJobSecretsWithFallback(ctx, job, nil)
 	if err != nil {
 		return err

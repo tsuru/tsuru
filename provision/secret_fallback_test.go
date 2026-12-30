@@ -17,39 +17,26 @@ import (
 	check "gopkg.in/check.v1"
 )
 
-const fallbackWarning = "WARNING: the secret storage is unavailable"
-
-func migratedApp() *appTypes.App {
-	return &appTypes.App{
-		Name: "myapp",
-		Env: map[string]bindTypes.EnvVar{
-			"PRIV": {Name: "PRIV"},
-			"PUB":  {Name: "PUB", Value: "pub", Public: true},
-		},
-		ServiceEnvs: []bindTypes.ServiceEnvVar{
-			{EnvVar: bindTypes.EnvVar{Name: "DB_PASS"}, ServiceName: "mysql", InstanceName: "db1"},
-			{EnvVar: bindTypes.EnvVar{Name: "DB_PASS"}, ServiceName: "mysql", InstanceName: "db2"},
-		},
-		SecretStorage: &secret.Marker{Backend: "vault", Pruned: true},
-	}
-}
-
 func (s *S) TestResolveAppSecretsWithFallback(c *check.C) {
 	s.mockService.Secret.Disabled = false
 	var out bytes.Buffer
+	a := &appTypes.App{
+		Name:          "myapp",
+		Env:           map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV"}},
+		SecretStorage: &secret.Marker{Backend: "vault", Pruned: true},
+	}
 
 	// a variable that the storage lacks is not a failure of Get
-	_, err := provision.ResolveAppSecretsWithFallback(context.TODO(), migratedApp(), &out)
+	_, err := provision.ResolveAppSecretsWithFallback(context.TODO(), a, &out)
 	c.Assert(err, check.ErrorMatches, `private variable "PRIV" of app "myapp" is not in the secret storage`)
 	c.Assert(out.String(), check.Equals, "")
 
 	s.mockService.Secret.GetErr = errors.New("vault is down")
-	a := migratedApp()
 	got, err := provision.ResolveAppSecretsWithFallback(context.TODO(), a, &out)
 	c.Assert(err, check.IsNil)
 	c.Assert(got.SecretStorage.Unresolved, check.Equals, true)
 	c.Assert(a.SecretStorage.Unresolved, check.Equals, false)
-	c.Assert(out.String(), check.Matches, "(?s).*"+fallbackWarning+".*")
+	c.Assert(out.String(), check.Matches, "(?s).*WARNING: the secret storage is unavailable.*")
 }
 
 func (s *S) TestResolveJobSecretsWithFallback(c *check.C) {

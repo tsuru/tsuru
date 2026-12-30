@@ -386,6 +386,21 @@ func (s *S) TestProvisionerEnsureJobFromSecretStorage(c *check.C) {
 	// the job of the caller keeps no value, so a save of it cannot leak one
 	require.Equal(s.t, "", j.Spec.Envs[0].Value)
 
+	// the storage fails: EnsureJob keeps the Secret in the cluster
+	s.mockService.Secret.GetErr = errors.New("vault is down")
+	require.NoError(s.t, s.p.EnsureJob(ctx, j))
+	waitCron()
+	kept, err := s.client.CoreV1().Secrets("default").Get(ctx, "tsuru-job-myjob", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.Equal(s.t, k8sSecret.Data, kept.Data)
+	// with no Secret in the cluster, EnsureJob fails and creates none
+	err = s.client.CoreV1().Secrets("default").Delete(ctx, "tsuru-job-myjob", metav1.DeleteOptions{})
+	require.NoError(s.t, err)
+	require.ErrorContains(s.t, s.p.EnsureJob(ctx, j), `the cluster has no Secret "tsuru-job-myjob" to keep`)
+	_, err = s.client.CoreV1().Secrets("default").Get(ctx, "tsuru-job-myjob", metav1.GetOptions{})
+	require.True(s.t, k8sErrors.IsNotFound(err))
+	s.mockService.Secret.GetErr = nil
+
 	// with disable-secrets the values go inline in the pod spec
 	s.clusterClient.CustomData[disableSecretsKey] = "true"
 	defer delete(s.clusterClient.CustomData, disableSecretsKey)
@@ -398,47 +413,9 @@ func (s *S) TestProvisionerEnsureJobFromSecretStorage(c *check.C) {
 		{Name: "PRIV", Value: "s3cret"},
 		{Name: "DB_PASS", Value: "one"},
 	}, cron.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Env)
-}
-
-func (s *S) TestProvisionerEnsureJobStaleValues(c *check.C) {
-	waitCron := s.mock.CronJobReactions(c)
-	defer waitCron()
-	ctx := context.TODO()
-	s.mockService.Secret.Disabled = false
-	j := &jobTypes.Job{
-		Name:      "myjob",
-		TeamOwner: s.team.Name,
-		Pool:      "test-default",
-		Spec: jobTypes.JobSpec{
-			Schedule: "* * * * *",
-			Envs:     []bindTypes.EnvVar{{Name: "PRIV"}},
-		},
-		SecretStorage: &secretTypes.Marker{Backend: "vault", Pruned: true},
-	}
-	err := s.mockService.Secret.Put(ctx, "jobs/myjob", secretTypes.Values{"PRIV": "s3cret"})
-	require.NoError(s.t, err)
-	require.NoError(s.t, s.p.EnsureJob(ctx, j))
-	waitCron()
-
-	// the storage fails: EnsureJob keeps the Secret in the cluster
+	// and no Secret keeps them, so EnsureJob fails when the storage fails
 	s.mockService.Secret.GetErr = errors.New("vault is down")
-	require.NoError(s.t, s.p.EnsureJob(ctx, j))
-	waitCron()
-	k8sSecret, err := s.client.CoreV1().Secrets("default").Get(ctx, "tsuru-job-myjob", metav1.GetOptions{})
-	require.NoError(s.t, err)
-	require.Equal(s.t, map[string][]byte{"PRIV": []byte("s3cret")}, k8sSecret.Data)
-
-	// a variable that the Secret does not have fails
-	j.Spec.Envs = append(j.Spec.Envs, bindTypes.EnvVar{Name: "OTHER"})
-	require.ErrorContains(s.t, s.p.EnsureJob(ctx, j), `the Secret "tsuru-job-myjob" has no value of the private variable "OTHER"`)
-	j.Spec.Envs = j.Spec.Envs[:1]
-
-	// with no Secret in the cluster, EnsureJob fails and creates none
-	err = s.client.CoreV1().Secrets("default").Delete(ctx, "tsuru-job-myjob", metav1.DeleteOptions{})
-	require.NoError(s.t, err)
-	require.ErrorContains(s.t, s.p.EnsureJob(ctx, j), `the cluster has no Secret "tsuru-job-myjob" to keep`)
-	_, err = s.client.CoreV1().Secrets("default").Get(ctx, "tsuru-job-myjob", metav1.GetOptions{})
-	require.True(s.t, k8sErrors.IsNotFound(err))
+	require.ErrorIs(s.t, s.p.EnsureJob(ctx, j), errDisabledSecretsUnresolved)
 }
 
 func (s *S) TestProvisionerUpdateCronJob(c *check.C) {

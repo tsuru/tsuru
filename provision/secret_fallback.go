@@ -26,18 +26,15 @@ var secretFallbacks = promauto.NewCounterVec(prometheus.CounterOpts{
 }, []string{"kind"})
 
 // ResolveAppSecretsWithFallback is ResolveAppSecrets for the operations that
-// update the workload of an app: deploy, restart and rollback. When Get on
-// the secret storage fails, it returns a copy of the app with
-// SecretStorage.Unresolved set, and the provisioner keeps the values in the
-// cluster, which can be out of date. It writes a warning to w.
+// update the workload of an app. When Get on the secret storage fails, it
+// warns on w and returns a copy of the app with SecretStorage.Unresolved set.
 func ResolveAppSecretsWithFallback(ctx context.Context, app *appTypes.App, w io.Writer) (*appTypes.App, error) {
 	result, err := ResolveAppSecrets(ctx, app)
-	if !isStorageGetError(err) {
+	if !errors.As(err, new(storageGetError)) {
 		return result, err
 	}
-	fallback(err, secretKindApps, app.Name, w)
 	unresolved := *app
-	unresolved.SecretStorage = unresolvedMarker(app.SecretStorage)
+	unresolved.SecretStorage = fallback(err, secretKindApps, app.Name, app.SecretStorage, w)
 	return &unresolved, nil
 }
 
@@ -45,32 +42,24 @@ func ResolveAppSecretsWithFallback(ctx context.Context, app *appTypes.App, w io.
 // ResolveAppSecretsWithFallback does for an app.
 func ResolveJobSecretsWithFallback(ctx context.Context, job *jobTypes.Job, w io.Writer) (*jobTypes.Job, error) {
 	result, err := ResolveJobSecrets(ctx, job)
-	if !isStorageGetError(err) {
+	if !errors.As(err, new(storageGetError)) {
 		return result, err
 	}
-	fallback(err, secretKindJobs, job.Name, w)
 	unresolved := *job
-	unresolved.SecretStorage = unresolvedMarker(job.SecretStorage)
+	unresolved.SecretStorage = fallback(err, secretKindJobs, job.Name, job.SecretStorage, w)
 	return &unresolved, nil
 }
 
-// unresolvedMarker returns a copy of m with Unresolved set. m is never nil
-// here, because only an owner with a marker reads the storage.
-func unresolvedMarker(m *secret.Marker) *secret.Marker {
-	result := *m
-	result.Unresolved = true
-	return &result
-}
-
-func isStorageGetError(err error) bool {
-	var getErr storageGetError
-	return errors.As(err, &getErr)
-}
-
-func fallback(storageErr error, kind secretKind, owner string, w io.Writer) {
+// fallback reports the failure of the storage and returns a copy of the marker
+// with Unresolved set. Only an owner with a marker reads the storage, so the
+// marker is never nil here.
+func fallback(storageErr error, kind secretKind, owner string, marker *secret.Marker, w io.Writer) *secret.Marker {
 	log.Errorf("[secret-storage] %s. Keeping the private variables in the cluster", storageErr)
 	secretFallbacks.WithLabelValues(kind.singular()).Inc()
 	if w != nil {
 		fmt.Fprintf(w, "\nWARNING: the secret storage is unavailable. This operation keeps the private variables of %s %q that are already in the cluster, and these values can be out of date.\n\n", kind.singular(), owner)
 	}
+	unresolved := *marker
+	unresolved.Unresolved = true
+	return &unresolved
 }
