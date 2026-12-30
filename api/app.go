@@ -174,6 +174,12 @@ func appDelete(w http.ResponseWriter, r *http.Request, t auth.Token) (err error)
 		return err
 	}
 	defer func() { evt.Done(ctx, err) }()
+	// The app can change while event.New waits for the lock, and the removal
+	// deletes the storage paths of the binds in this copy, so load it again.
+	a, err = app.GetByName(ctx, a.Name)
+	if err != nil {
+		return err
+	}
 	keepAliveWriter := tsuruIo.NewKeepAliveWriter(w, 30*time.Second, "")
 	defer keepAliveWriter.Stop()
 	writer := &tsuruIo.SimpleJsonMessageEncoderWriter{Encoder: json.NewEncoder(keepAliveWriter)}
