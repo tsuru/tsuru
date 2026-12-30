@@ -19,6 +19,7 @@ import (
 	eventTypes "github.com/tsuru/tsuru/types/event"
 	jobTypes "github.com/tsuru/tsuru/types/job"
 	permTypes "github.com/tsuru/tsuru/types/permission"
+	secretTypes "github.com/tsuru/tsuru/types/secret"
 	check "gopkg.in/check.v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -344,6 +345,58 @@ func (s *S) TestProvisionerCreateCronJob(c *check.C) {
 		tt.assertion(gotCron)
 		tt.teardown()
 	}
+}
+
+func (s *S) TestProvisionerEnsureJobFromSecretStorage(c *check.C) {
+	waitCron := s.mock.CronJobReactions(c)
+	defer waitCron()
+	ctx := context.TODO()
+	s.mockService.Secret.Disabled = false
+	j := &jobTypes.Job{
+		Name:      "myjob",
+		TeamOwner: s.team.Name,
+		Pool:      "test-default",
+		Spec: jobTypes.JobSpec{
+			Schedule: "* * * * *",
+			Envs:     []bindTypes.EnvVar{{Name: "PRIV"}},
+			ServiceEnvs: []bindTypes.ServiceEnvVar{
+				{EnvVar: bindTypes.EnvVar{Name: "DB_PASS"}, ServiceName: "mysql", InstanceName: "db1"},
+			},
+		},
+		SecretStorage: &secretTypes.Marker{Backend: "vault", Pruned: true},
+	}
+
+	// the storage does not have the values: nothing is written to the cluster
+	err := s.p.EnsureJob(ctx, j)
+	require.ErrorContains(s.t, err, `private variable "PRIV" of job "myjob" is not in the secret storage`)
+	_, err = s.client.CoreV1().Secrets("default").Get(ctx, "tsuru-job-myjob", metav1.GetOptions{})
+	require.True(s.t, k8sErrors.IsNotFound(err))
+
+	err = s.mockService.Secret.Put(ctx, "jobs/myjob", secretTypes.Values{"PRIV": "s3cret"})
+	require.NoError(s.t, err)
+	err = s.mockService.Secret.Put(ctx, "jobs/myjob/services/mysql/db1", secretTypes.Values{"DB_PASS": "one"})
+	require.NoError(s.t, err)
+	err = s.p.EnsureJob(ctx, j)
+	require.NoError(s.t, err)
+	waitCron()
+	k8sSecret, err := s.client.CoreV1().Secrets("default").Get(ctx, "tsuru-job-myjob", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.Equal(s.t, map[string][]byte{"PRIV": []byte("s3cret"), "DB_PASS": []byte("one")}, k8sSecret.Data)
+	// the job of the caller keeps no value, so a save of it cannot leak one
+	require.Equal(s.t, "", j.Spec.Envs[0].Value)
+
+	// with disable-secrets the values go inline in the pod spec
+	s.clusterClient.CustomData[disableSecretsKey] = "true"
+	defer delete(s.clusterClient.CustomData, disableSecretsKey)
+	err = s.p.EnsureJob(ctx, j)
+	require.NoError(s.t, err)
+	waitCron()
+	cron, err := s.client.BatchV1().CronJobs("default").Get(ctx, "myjob-1cec0fa1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.Equal(s.t, []corev1.EnvVar{
+		{Name: "PRIV", Value: "s3cret"},
+		{Name: "DB_PASS", Value: "one"},
+	}, cron.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Env)
 }
 
 func (s *S) TestProvisionerUpdateCronJob(c *check.C) {

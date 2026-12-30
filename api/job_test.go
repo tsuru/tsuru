@@ -37,6 +37,7 @@ import (
 	permTypes "github.com/tsuru/tsuru/types/permission"
 	provTypes "github.com/tsuru/tsuru/types/provision"
 	"github.com/tsuru/tsuru/types/quota"
+	"github.com/tsuru/tsuru/types/secret"
 	tagTypes "github.com/tsuru/tsuru/types/tag"
 	mongoBSON "go.mongodb.org/mongo-driver/bson"
 	check "gopkg.in/check.v1"
@@ -2382,6 +2383,58 @@ func (s *S) TestGetEnvsAllJobEnvs(c *check.C) {
 		}
 	}
 	c.Assert(recorder.Header().Get("Content-Type"), check.Equals, "application/json")
+}
+
+func (s *S) TestGetJobEnvFromSecretStorage(c *check.C) {
+	oldProvisioner := provision.DefaultProvisioner
+	defer func() { provision.DefaultProvisioner = oldProvisioner }()
+	provision.DefaultProvisioner = "jobProv"
+	provision.Register("jobProv", func() (provision.Provisioner, error) {
+		return &provisiontest.JobProvisioner{FakeProvisioner: provisiontest.ProvisionerInstance}, nil
+	})
+	defer provision.Unregister("jobProv")
+	err := pool.AddPool(context.TODO(), pool.AddPoolOptions{Name: "pool1", Default: false, Public: true})
+	c.Assert(err, check.IsNil)
+
+	s.mockService.Secret.Disabled = false
+	job := jobTypes.Job{
+		Name:      "test-job",
+		Pool:      "pool1",
+		TeamOwner: s.team.Name,
+		Spec: jobTypes.JobSpec{
+			Schedule: "* * * * *",
+			Envs:     []bindTypes.EnvVar{{Name: "DATABASE_PASSWORD"}},
+		},
+		DeployOptions: &jobTypes.DeployOptions{
+			Kind:  provTypes.DeployImage,
+			Image: "busybox:1.18",
+		},
+		SecretStorage: &secret.Marker{Backend: "vault", Pruned: true},
+	}
+	user, _ := auth.ConvertOldUser(s.user, nil)
+	err = servicemanager.Job.CreateJob(context.TODO(), &job, user)
+	c.Assert(err, check.IsNil)
+	err = s.mockService.Secret.Put(context.TODO(), "jobs/test-job", secret.Values{"DATABASE_PASSWORD": "s3cret"})
+	c.Assert(err, check.IsNil)
+
+	for _, url := range []string{"/jobs/test-job/env?env=DATABASE_PASSWORD", "/jobs/test-job/env"} {
+		request, err := http.NewRequest("GET", url, nil)
+		c.Assert(err, check.IsNil)
+		request.Header.Set("Authorization", "b "+s.token.GetValue())
+		recorder := httptest.NewRecorder()
+		s.testServer.ServeHTTP(recorder, request)
+		c.Assert(recorder.Code, check.Equals, http.StatusOK)
+		var result []bindTypes.EnvVar
+		err = json.Unmarshal(recorder.Body.Bytes(), &result)
+		c.Assert(err, check.IsNil)
+		var got string
+		for _, e := range result {
+			if e.Name == "DATABASE_PASSWORD" {
+				got = e.Value
+			}
+		}
+		c.Assert(got, check.Equals, "s3cret")
+	}
 }
 
 func (s *S) TestGetOneJobEnv(c *check.C) {

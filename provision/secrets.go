@@ -6,6 +6,7 @@ package provision
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/tsuru/tsuru/types/secret"
 )
@@ -32,7 +33,15 @@ func privateValuesInStorage(storage secret.SecretStorage, marker *secret.Marker)
 // secretKind is the first part of the path of an owner in the secret storage.
 type secretKind string
 
-const secretKindApps secretKind = "apps"
+const (
+	secretKindApps secretKind = "apps"
+	secretKindJobs secretKind = "jobs"
+)
+
+// singular returns the name of one owner of the kind, for error messages.
+func (k secretKind) singular() string {
+	return strings.TrimSuffix(string(k), "s")
+}
 
 // secretPath returns the path of the private values of an owner. The storage
 // adds its own prefix.
