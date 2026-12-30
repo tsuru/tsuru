@@ -68,7 +68,7 @@ func ResolveJobSecrets(ctx context.Context, job *jobTypes.Job) (*jobTypes.Job, e
 	}
 	values, err := servicemanager.Secret.Get(ctx, secretPath(secretKindJobs, job.Name))
 	if err != nil {
-		return nil, errors.Wrapf(err, "unable to read the private variables of job %q from the secret storage", job.Name)
+		return nil, newStorageGetError(err, secretKindJobs, job.Name)
 	}
 	jobWithSecrets := *job
 	jobWithSecrets.Spec.Envs = slices.Clone(job.Spec.Envs)
@@ -314,7 +314,7 @@ func deleteBindSecrets(ctx context.Context, kind secretKind, owner, serviceName,
 func envWithSecrets(ctx context.Context, appName string, appEnvs map[string]bindTypes.EnvVar) (map[string]bindTypes.EnvVar, error) {
 	values, err := servicemanager.Secret.Get(ctx, secretPath(secretKindApps, appName))
 	if err != nil {
-		return nil, errors.Wrapf(err, "unable to read the private variables of app %q from the secret storage", appName)
+		return nil, newStorageGetError(err, secretKindApps, appName)
 	}
 	envs := maps.Clone(appEnvs)
 	for name, e := range envs {
@@ -344,7 +344,7 @@ func serviceEnvsWithSecrets(ctx context.Context, kind secretKind, owner string, 
 		}
 		values, err := servicemanager.Secret.Get(ctx, path)
 		if err != nil {
-			return nil, errors.Wrapf(err, "unable to read the private variables of %s %q from the secret storage", kind.singular(), owner)
+			return nil, newStorageGetError(err, kind, owner)
 		}
 		valuesByPath[path] = values
 	}
@@ -362,6 +362,17 @@ func serviceEnvsWithSecrets(ctx context.Context, kind secretKind, owner string, 
 		e.Value = value
 	}
 	return envs, nil
+}
+
+// storageGetError is an error of Get on the secret storage in the read path.
+// It is the only error that starts the fallback, see
+// ResolveAppSecretsWithFallback.
+type storageGetError struct{ error }
+
+func (e storageGetError) Unwrap() error { return e.error }
+
+func newStorageGetError(err error, kind secretKind, owner string) error {
+	return storageGetError{errors.Wrapf(err, "unable to read the private variables of %s %q from the secret storage", kind.singular(), owner)}
 }
 
 func secretValue(kind secretKind, owner string, values secret.Values, name string) (string, error) {

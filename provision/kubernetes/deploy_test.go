@@ -3465,6 +3465,60 @@ func (s *S) TestServiceManagerDeployServiceFromSecretStorage(c *check.C) {
 	require.Contains(s.t, dep.Spec.Template.Spec.Containers[0].Env, apiv1.EnvVar{Name: "PRIV", Value: "s3cret"})
 }
 
+func (s *S) TestServiceManagerDeployServiceStaleValues(c *check.C) {
+	waitDep := s.mock.DeploymentReactions(c)
+	defer waitDep()
+	s.mockService.Secret.Disabled = false
+	var out bytes.Buffer
+	m := serviceManager{client: s.clusterClient, writer: &out}
+	a := &appTypes.App{
+		Name:          "myapp",
+		TeamOwner:     s.team.Name,
+		Env:           map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV"}},
+		SecretStorage: &secretTypes.Marker{Backend: "vault", Pruned: true},
+	}
+	err := s.mockService.Secret.Put(context.TODO(), "apps/myapp", secretTypes.Values{"PRIV": "s3cret"})
+	require.NoError(s.t, err)
+	err = app.CreateApp(context.TODO(), a, s.user)
+	require.NoError(s.t, err)
+	version := newCommittedVersion(c, a, map[string][]string{
+		"p1": {"cm1"},
+	})
+	deploy := func() error {
+		return servicecommon.RunServicePipeline(context.TODO(), &m, 0, provision.DeployArgs{
+			App:              a,
+			Version:          version,
+			PreserveVersions: true,
+		}, servicecommon.ProcessSpec{
+			"p1": servicecommon.ProcessState{Start: true, Restart: true},
+		})
+	}
+	ns, err := s.client.AppNamespace(context.TODO(), a)
+	require.NoError(s.t, err)
+	require.NoError(s.t, deploy())
+	waitDep()
+
+	// the storage fails: the deploy keeps the Secret in the cluster
+	s.mockService.Secret.GetErr = errors.New("vault is down")
+	out.Reset()
+	require.NoError(s.t, deploy())
+	waitDep()
+	require.Contains(s.t, out.String(), "WARNING: the secret storage is unavailable")
+	k8sSecret, err := s.client.Clientset.CoreV1().Secrets(ns).Get(context.TODO(), appSecretPrefix+"myapp-p1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.Equal(s.t, []byte("s3cret"), k8sSecret.Data["PRIV"])
+
+	// a variable that the Secret does not have fails the deploy
+	a.Env["OTHER"] = bindTypes.EnvVar{Name: "OTHER"}
+	require.ErrorContains(s.t, deploy(), `the Secret "tsuru-app-myapp-p1" has no value of the private variable "OTHER"`)
+	delete(a.Env, "OTHER")
+
+	// with no Secret in the cluster, the deploy fails
+	err = s.client.Clientset.CoreV1().Secrets(ns).Delete(context.TODO(), appSecretPrefix+"myapp-p1", metav1.DeleteOptions{})
+	require.NoError(s.t, err)
+	require.ErrorContains(s.t, deploy(), `the cluster has no Secret "tsuru-app-myapp-p1" to keep`)
+}
+
 func (s *S) TestServiceManagerDeployServiceWithVolumes(c *check.C) {
 	config.Set("docker:uid", 1001)
 	defer config.Unset("docker:uid")

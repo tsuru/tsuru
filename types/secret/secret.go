@@ -37,6 +37,15 @@ type Marker struct {
 	Backend string
 	// Pruned is true when private values were removed from the database.
 	Pruned bool
+	// Unresolved is set on a copy when Get on the storage failed and the
+	// private variables have no values. The provisioner then keeps the values
+	// that the cluster already has. It is never saved.
+	Unresolved bool `bson:"-"`
+}
+
+// IsUnresolved reports whether m is set and Unresolved.
+func (m *Marker) IsUnresolved() bool {
+	return m != nil && m.Unresolved
 }
 
 var _ SecretStorage = NoopStorage{}

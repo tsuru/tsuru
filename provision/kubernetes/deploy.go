@@ -595,6 +595,9 @@ func defineSelectorAndAffinity(ctx context.Context, a *appTypes.App, client *Clu
 	}).ToNodeByPoolSelector(), affinity, nil
 }
 
+// with disable-secrets, the values are in the pod spec, and no Secret keeps them
+var errDisabledSecretsUnresolved = errors.New("the secret storage is unavailable, and with disable-secrets the cluster has no copy of the private variables")
+
 type ensureAppSecretOptions struct {
 	writer     io.Writer
 	client     *ClusterClient
@@ -618,6 +621,12 @@ func ensureAppSecret(ctx context.Context, opts *ensureAppSecretOptions) (*apiv1.
 		oldSecret = nil
 	}
 	envs := appSecretEnvs(opts.app, opts.process, opts.version)
+	if opts.app.SecretStorage.IsUnresolved() {
+		envs, err = keptSecretData(opts.secretName, oldSecret, envs)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	labels := provision.SecretLabels(provision.SecretLabelsOpts{
 		App:    opts.app,
@@ -662,6 +671,22 @@ func ensureAppSecret(ctx context.Context, opts *ensureAppSecretOptions) (*apiv1.
 		}
 	}
 	return newSecret, errors.WithStack(err)
+}
+
+// keptSecretData returns the data of the Secret in the cluster, for an owner
+// whose secret storage marker is unresolved. The Secret must have a key for
+// each private variable in want, because a pod that refers to a missing key
+// does not start.
+func keptSecretData(name string, old *apiv1.Secret, want map[string][]byte) (map[string][]byte, error) {
+	if old == nil {
+		return nil, errors.Errorf("the secret storage is unavailable and the cluster has no Secret %q to keep", name)
+	}
+	for key := range want {
+		if _, ok := old.Data[key]; !ok {
+			return nil, errors.Errorf("the secret storage is unavailable and the Secret %q has no value of the private variable %q", name, key)
+		}
+	}
+	return old.Data, nil
 }
 
 func cleanupAppSecret(ctx context.Context, client *ClusterClient, a *appTypes.App, secretName string) error {
@@ -763,6 +788,9 @@ func createAppDeployment(ctx context.Context, opts *createAppDeploymentOptions) 
 	maxSurge := opts.client.maxSurge(opts.app.Pool)
 	maxUnavailable := opts.client.maxUnavailable(opts.app.Pool)
 	disableSecrets := opts.client.disableSecrets(opts.app.Pool)
+	if disableSecrets && opts.app.SecretStorage.IsUnresolved() {
+		return false, nil, nil, errDisabledSecretsUnresolved
+	}
 
 	dnsConfig := dnsConfigNdots(opts.client, opts.app)
 	nodeSelector, affinity, err := defineSelectorAndAffinity(ctx, opts.app, opts.client)
@@ -1055,6 +1083,10 @@ type serviceManager struct {
 }
 
 var _ servicecommon.ServiceManager = &serviceManager{}
+
+func (m *serviceManager) ResolveAppSecrets(ctx context.Context, a *appTypes.App) (*appTypes.App, error) {
+	return provision.ResolveAppSecretsWithFallback(ctx, a, m.writer)
+}
 
 func (m *serviceManager) CleanupServices(ctx context.Context, a *appTypes.App, deployedVersion int, preserveOldVersions bool) error {
 	depGroups, err := deploymentsDataForApp(ctx, m.client, a)

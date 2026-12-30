@@ -88,6 +88,13 @@ func TestMockSecretStorageFailures(t *testing.T) {
 	require.Len(t, s.Puts, 4)
 }
 
+func TestMarkerIsUnresolved(t *testing.T) {
+	var noMarker *Marker
+	require.False(t, noMarker.IsUnresolved())
+	require.False(t, (&Marker{Pruned: true}).IsUnresolved())
+	require.True(t, (&Marker{Unresolved: true}).IsUnresolved())
+}
+
 func TestMockSecretStorageFailPutCall(t *testing.T) {
 	ctx := context.Background()
 	m := &MockSecretStorage{}
