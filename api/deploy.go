@@ -137,6 +137,12 @@ func deploy(w http.ResponseWriter, r *http.Request, t auth.Token) (err error) {
 		appDeployDuration.With(labels).Observe(time.Since(startingDeployTime).Seconds())
 		appDeploysTotal.With(labels).Inc()
 	}()
+	// the app can change while event.New waits for the lock, so load it again
+	instance, err = app.GetByName(ctx, appName)
+	if err != nil {
+		return err
+	}
+	opts.App = instance
 	ctx, cancel := evt.CancelableContext(ctx)
 	defer cancel()
 	w.Header().Set(eventIDHeader, evt.UniqueID.Hex())
@@ -355,6 +361,12 @@ func deployRollback(w http.ResponseWriter, r *http.Request, t auth.Token) (err e
 		return err
 	}
 	defer func() { evt.DoneCustomData(ctx, err, map[string]string{"image": imageID}) }()
+	// the app can change while event.New waits for the lock, so load it again
+	instance, err = app.GetByName(ctx, appName)
+	if err != nil {
+		return err
+	}
+	opts.App = instance
 	ctx, cancel := evt.CancelableContext(ctx)
 	defer cancel()
 	opts.Event = evt
@@ -486,6 +498,12 @@ func deployRebuild(w http.ResponseWriter, r *http.Request, t auth.Token) (err er
 		return err
 	}
 	defer func() { evt.DoneCustomData(ctx, err, map[string]string{"image": imageID}) }()
+	// the app can change while event.New waits for the lock, so load it again
+	instance, err = app.GetByName(ctx, appName)
+	if err != nil {
+		return err
+	}
+	opts.App = instance
 	ctx, cancel := evt.CancelableContext(ctx)
 	defer cancel()
 	opts.Event = evt
