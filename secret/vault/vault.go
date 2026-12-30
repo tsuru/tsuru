@@ -48,7 +48,10 @@ func New(ctx context.Context) (secret.SecretStorage, error) {
 		}
 	case "kubernetes":
 		role, _ := config.GetString("secrets:vault:auth:role")
-		keepLoggedIn(ctx, client, func() (vaultapi.AuthMethod, error) {
+		if role == "" {
+			return nil, errors.New("secrets:vault:auth:method is kubernetes, but secrets:vault:auth:role is not set")
+		}
+		keepLoggedIn(ctx, client, loginRetryInterval, func() (vaultapi.AuthMethod, error) {
 			return kubernetes.NewKubernetesAuth(role)
 		})
 	default:
@@ -62,19 +65,27 @@ func New(ctx context.Context) (secret.SecretStorage, error) {
 	return &vaultStorage{kv: client.KVv2(mount), prefix: strings.Trim(prefix, "/")}, nil
 }
 
+// loginRetryInterval is the wait after a failed login to Vault.
+const loginRetryInterval = 10 * time.Second
+
 // keepLoggedIn logs in to Vault, then keeps the token alive in the
 // background: it renews the token while Vault allows it, and logs in again
 // when the token reaches its maximum TTL. A failed login does not stop
-// tsurud. Until a login works, only the operations on secrets fail.
-func keepLoggedIn(ctx context.Context, client *vaultapi.Client, newAuth func() (vaultapi.AuthMethod, error)) {
+// tsurud. It retries after the wait of retry, and until a login works, only
+// the operations on secrets fail. The background work ends when ctx is done.
+func keepLoggedIn(ctx context.Context, client *vaultapi.Client, retry time.Duration, newAuth func() (vaultapi.AuthMethod, error)) {
 	token, err := login(ctx, client, newAuth)
 	go func() {
-		for {
+		for ctx.Err() == nil {
 			if err == nil {
-				watchToken(client, token)
+				watchToken(ctx, client, token)
 			} else {
-				log.Errorf("[secret-storage] unable to log in to vault, retrying in 10 seconds: %s", err)
-				time.Sleep(10 * time.Second)
+				log.Errorf("[secret-storage] unable to log in to vault, retrying in %s: %s", retry, err)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(retry):
+				}
 			}
 			token, err = login(ctx, client, newAuth)
 		}
@@ -91,8 +102,9 @@ func login(ctx context.Context, client *vaultapi.Client, newAuth func() (vaultap
 	return client.Auth().Login(ctx, auth)
 }
 
-// watchToken renews the token and returns when Vault does not renew it again.
-func watchToken(client *vaultapi.Client, token *vaultapi.Secret) {
+// watchToken renews the token and returns when Vault does not renew it again,
+// or when ctx is done.
+func watchToken(ctx context.Context, client *vaultapi.Client, token *vaultapi.Secret) {
 	watcher, err := client.NewLifetimeWatcher(&vaultapi.LifetimeWatcherInput{Secret: token})
 	if err != nil {
 		log.Errorf("[secret-storage] unable to renew the vault token: %s", err)
@@ -108,6 +120,8 @@ func watchToken(client *vaultapi.Client, token *vaultapi.Secret) {
 			}
 			return
 		case <-watcher.RenewCh():
+		case <-ctx.Done():
+			return
 		}
 	}
 }

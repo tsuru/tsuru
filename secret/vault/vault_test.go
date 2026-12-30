@@ -14,10 +14,13 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	vaultapi "github.com/hashicorp/vault/api"
 	"github.com/tsuru/config"
+	"github.com/tsuru/tsuru/log"
 	"github.com/tsuru/tsuru/types/secret"
 )
 
@@ -213,6 +216,34 @@ func TestNewTokenAuthWithoutToken(t *testing.T) {
 	}
 }
 
+func TestNewKubernetesAuth(t *testing.T) {
+	newFakeVault(t, "secret")
+	setConfig(t, map[string]any{"secrets:vault:auth:method": "kubernetes"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// the role is required
+	if _, err := New(ctx); err == nil || !strings.Contains(err.Error(), "secrets:vault:auth:role is not set") {
+		t.Errorf("unexpected error: %v", err)
+	}
+
+	// This machine has no service account, so the login fails. That must
+	// not stop the startup of tsurud.
+	logs := captureLog(t)
+	setConfig(t, map[string]any{"secrets:vault:auth:role": "tsurud"})
+	s, err := New(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Enabled() {
+		t.Error("the vault storage must be enabled")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if !strings.Contains(logs.String(), "unable to log in to vault, retrying in 10s") {
+		t.Errorf("the failed login is not in the log: %s", logs.String())
+	}
+}
+
 type fakeAuth struct {
 	token string
 	err   error
@@ -220,6 +251,39 @@ type fakeAuth struct {
 
 func (a fakeAuth) Login(ctx context.Context, client *vaultapi.Client) (*vaultapi.Secret, error) {
 	return &vaultapi.Secret{Auth: &vaultapi.SecretAuth{ClientToken: a.token}}, a.err
+}
+
+func TestKeepLoggedIn(t *testing.T) {
+	client, err := vaultapi.NewClient(vaultapi.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logins atomic.Int32
+	// the token of fakeAuth has no lifetime, so the watcher ends at once
+	keepLoggedIn(ctx, client, loginRetryInterval, func() (vaultapi.AuthMethod, error) {
+		logins.Add(1)
+		return fakeAuth{token: "from-login"}, nil
+	})
+	if client.Token() != "from-login" {
+		t.Errorf("the first login did not set the token of the client: %q", client.Token())
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for logins.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("no second login after the token ended")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// the loop ends with ctx
+	cancel()
+	time.Sleep(50 * time.Millisecond)
+	stopped := logins.Load()
+	time.Sleep(50 * time.Millisecond)
+	if logins.Load() != stopped {
+		t.Error("the loop did not end with the context")
+	}
 }
 
 func TestLogin(t *testing.T) {
@@ -238,5 +302,111 @@ func TestLogin(t *testing.T) {
 	}
 	if client.Token() != "from-login" {
 		t.Errorf("the login did not set the token of the client: %q", client.Token())
+	}
+}
+
+// captureLog returns a buffer that gets the log output until the test ends.
+func captureLog(t *testing.T) *syncBuffer {
+	buf := &syncBuffer{}
+	log.SetLogger(log.NewWriterLogger(buf, true))
+	t.Cleanup(func() { log.SetLogger(nil) })
+	return buf
+}
+
+// syncBuffer is a buffer that a background goroutine can write.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestLoginRetryIntervalDefault(t *testing.T) {
+	if loginRetryInterval != 10*time.Second {
+		t.Errorf("got %s, want 10s", loginRetryInterval)
+	}
+}
+
+func TestKeepLoggedInRetriesAFailedLoginUntilTheContextEnds(t *testing.T) {
+	logs := captureLog(t)
+	client, err := vaultapi.NewClient(vaultapi.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logins atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	keepLoggedIn(ctx, client, 20*time.Millisecond, func() (vaultapi.AuthMethod, error) {
+		logins.Add(1)
+		return nil, errors.New("no service account")
+	})
+
+	// it waits the interval between two logins: about 8 logins in 150ms
+	time.Sleep(150 * time.Millisecond)
+	if n := logins.Load(); n < 3 || n > 30 {
+		t.Errorf("got %d logins in 150ms with an interval of 20ms", n)
+	}
+	if !strings.Contains(logs.String(), "unable to log in to vault, retrying in 20ms: no service account") {
+		t.Errorf("the failed login is not in the log: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), "unable to renew the vault token") {
+		t.Errorf("a failed login must not start the renewal: %s", logs.String())
+	}
+
+	// the background work ends with the context
+	cancel()
+	time.Sleep(60 * time.Millisecond)
+	before := logins.Load()
+	time.Sleep(60 * time.Millisecond)
+	if after := logins.Load(); after != before {
+		t.Errorf("got %d more logins after the context ended", after-before)
+	}
+}
+
+func TestWatchToken(t *testing.T) {
+	logs := captureLog(t)
+	client, err := vaultapi.NewClient(vaultapi.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch := func(ctx context.Context, token *vaultapi.Secret) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			watchToken(ctx, client, token)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("watchToken did not return")
+		}
+	}
+
+	// a token that Vault does not renew: the watch ends with no error
+	watch(context.Background(), &vaultapi.Secret{Auth: &vaultapi.SecretAuth{ClientToken: "t"}})
+	if strings.Contains(logs.String(), "unable to renew the vault token") {
+		t.Errorf("unexpected error in the log: %s", logs.String())
+	}
+
+	// the watch ends with the context
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	watch(canceled, &vaultapi.Secret{Auth: &vaultapi.SecretAuth{ClientToken: "t", Renewable: true, LeaseDuration: 3600}})
+
+	// with no token, the watch cannot start, and it logs why
+	watch(context.Background(), nil)
+	if !strings.Contains(logs.String(), "unable to renew the vault token: missing secret") {
+		t.Errorf("the error is not in the log: %s", logs.String())
 	}
 }
