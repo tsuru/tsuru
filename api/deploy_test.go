@@ -40,6 +40,7 @@ import (
 	jobTypes "github.com/tsuru/tsuru/types/job"
 	permTypes "github.com/tsuru/tsuru/types/permission"
 	provTypes "github.com/tsuru/tsuru/types/provision"
+	"github.com/tsuru/tsuru/types/secret"
 	mongoBSON "go.mongodb.org/mongo-driver/bson"
 	"golang.org/x/crypto/bcrypt"
 	check "gopkg.in/check.v1"
@@ -1546,6 +1547,36 @@ func (s *DeploySuite) TestJobDeployHandler(c *check.C) {
 		},
 		LogMatches: []string{`.*Deploy finished with success`},
 	}, eventtest.HasEvent)
+}
+
+func (s *DeploySuite) TestJobDeployUsesJobThatMigratedAfterTheFirstLoad(c *check.C) {
+	var deployed *jobTypes.Job
+	s.mockService.JobService.OnDeploy = func(ctx context.Context, opts jobTypes.DeployOptions, job *jobTypes.Job, output io.Writer) (string, error) {
+		deployed = job
+		return "tsuru/job-" + job.Name + ":latest", nil
+	}
+	// the first load gets the job before an env write migrates it
+	loads := 0
+	s.mockService.JobService.OnGetByName = func(name string) (*jobTypes.Job, error) {
+		loads++
+		j := &jobTypes.Job{Name: "myjob", Pool: "pool", TeamOwner: s.team.Name}
+		if loads > 1 {
+			j.SecretStorage = &secret.Marker{Pruned: true}
+		}
+		return j, nil
+	}
+
+	request, err := http.NewRequest("POST", "/jobs/myjob/deploy", strings.NewReader("image=127.0.0.1:5000/tsuru/somejob"))
+	c.Assert(err, check.IsNil)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Authorization", "bearer "+s.token.GetValue())
+	recorder := httptest.NewRecorder()
+	RunServer(true).ServeHTTP(recorder, request)
+
+	c.Assert(recorder.Code, check.Equals, http.StatusOK)
+	// the deploy replaces the whole job in the database, so it must not use the old copy
+	c.Assert(deployed, check.NotNil)
+	c.Assert(deployed.SecretStorage, check.DeepEquals, &secret.Marker{Pruned: true})
 }
 
 func (s *DeploySuite) TestJobDeployWithDockerfile(c *check.C) {

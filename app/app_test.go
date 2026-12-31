@@ -1597,15 +1597,6 @@ func (s *S) TestRemoveInstanceRepairsValueMissingInSecretStorage(c *check.C) {
 	c.Assert(dbApp.ServiceEnvs, check.HasLen, 0)
 }
 
-// failingDeleteSecretStorage fails every delete.
-type failingDeleteSecretStorage struct {
-	secret.SecretStorage
-}
-
-func (failingDeleteSecretStorage) Delete(ctx context.Context, path string) error {
-	return stderrors.New("storage down")
-}
-
 func (s *S) TestRemoveInstanceWarnsWhenSecretStorageDeleteFails(c *check.C) {
 	ctx := context.Background()
 	s.mockService.Secret.Disabled = false
@@ -1619,7 +1610,7 @@ func (s *S) TestRemoveInstanceWarnsWhenSecretStorageDeleteFails(c *check.C) {
 	}})
 	c.Assert(err, check.IsNil)
 
-	servicemanager.Secret = failingDeleteSecretStorage{s.mockService.Secret}
+	s.mockService.Secret.DeleteErr = stderrors.New("storage down")
 	var output bytes.Buffer
 	dbApp, err = GetByName(ctx, a.Name)
 	c.Assert(err, check.IsNil)

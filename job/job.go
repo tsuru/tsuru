@@ -7,6 +7,7 @@ package job
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -22,6 +23,7 @@ import (
 	"github.com/tsuru/tsuru/db/storagev2"
 	tsuruEnvs "github.com/tsuru/tsuru/envs"
 	tsuruErrors "github.com/tsuru/tsuru/errors"
+	"github.com/tsuru/tsuru/log"
 	"github.com/tsuru/tsuru/provision"
 	"github.com/tsuru/tsuru/provision/pool"
 	"github.com/tsuru/tsuru/servicemanager"
@@ -360,19 +362,12 @@ func (*jobService) AddServiceEnv(ctx context.Context, job *jobTypes.Job, addArgs
 	if addArgs.Writer != nil {
 		streamfmt.FprintlnSectionf(addArgs.Writer, "Setting %d new environment variables", len(addArgs.Envs)+1)
 	}
+	err := loadJobSecrets(ctx, job)
+	if err != nil {
+		return err
+	}
 	job.Spec.ServiceEnvs = append(job.Spec.ServiceEnvs, addArgs.Envs...)
-
-	collection, err := storagev2.JobsCollection()
-	if err != nil {
-		return err
-	}
-
-	_, err = collection.UpdateOne(ctx, mongoBSON.M{"name": job.Name}, mongoBSON.M{"$set": mongoBSON.M{"spec.serviceenvs": job.Spec.ServiceEnvs}})
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return saveJobEnvField(ctx, job, provision.ServiceEnvsField, addArgs.Envs)
 }
 
 func (*jobService) RemoveServiceEnv(ctx context.Context, job *jobTypes.Job, removeArgs jobTypes.RemoveInstanceArgs) error {
@@ -394,15 +389,26 @@ func (*jobService) RemoveServiceEnv(ctx context.Context, job *jobTypes.Job, remo
 		streamfmt.FprintlnSectionf(removeArgs.Writer, "Unsetting %d environment variables", toUnset)
 	}
 
-	collection, err := storagev2.JobsCollection()
+	// the removal comes before the load, see SetEnvs
+	err := loadJobSecrets(ctx, job)
 	if err != nil {
 		return err
 	}
-	_, err = collection.UpdateOne(ctx, mongoBSON.M{"name": job.Name}, mongoBSON.M{"$set": mongoBSON.M{"spec.serviceenvs": job.Spec.ServiceEnvs}})
+	err = saveJobEnvField(ctx, job, provision.ServiceEnvsField, nil)
 	if err != nil {
 		return err
 	}
-
+	if servicemanager.Secret.Enabled() {
+		// The delete comes after the database, so a failure leaves only a
+		// path that nothing reads, and a new bind replaces it.
+		err = provision.DeleteJobBindSecrets(ctx, job, removeArgs.ServiceName, removeArgs.InstanceName)
+		if err != nil {
+			log.Errorf("[remove-service-env: %s] %s", job.Name, err)
+			if removeArgs.Writer != nil {
+				streamfmt.FprintlnSectionf(removeArgs.Writer, "WARNING: the variables were unset, but their values remain in the secret storage: %s", err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -546,19 +552,23 @@ func SetEnvs(ctx context.Context, job *jobTypes.Job, setEnvs bindTypes.SetEnvArg
 		}
 	}
 
-	for _, env := range setEnvs.Envs {
+	// The load comes after the removals, so that it does not need the value
+	// of a variable that this call removes.
+	job.Spec.Envs = sortedEnvs(mapEnvs)
+	err := loadJobSecrets(ctx, job)
+	if err != nil {
+		return err
+	}
+	for _, env := range job.Spec.Envs {
 		mapEnvs[env.Name] = env
 	}
 
-	job.Spec.Envs = []bindTypes.EnvVar{}
-	for _, env := range mapEnvs {
-		job.Spec.Envs = append(job.Spec.Envs, env)
+	for _, env := range setEnvs.Envs {
+		mapEnvs[env.Name] = env
 	}
-	sort.Slice(job.Spec.Envs, func(i, j int) bool {
-		return job.Spec.Envs[i].Name < job.Spec.Envs[j].Name
-	})
+	job.Spec.Envs = sortedEnvs(mapEnvs)
 
-	err := updateJobDB(ctx, job)
+	err = saveJobEnvField(ctx, job, provision.EnvsField, nil)
 	if err != nil {
 		return err
 	}
@@ -590,15 +600,14 @@ func UnsetEnvs(ctx context.Context, job *jobTypes.Job, unsetEnvs bindTypes.Unset
 	for _, name := range unsetEnvs.VariableNames {
 		delete(mapEnvs, name)
 	}
-	job.Spec.Envs = []bindTypes.EnvVar{}
-	for _, env := range mapEnvs {
-		job.Spec.Envs = append(job.Spec.Envs, env)
+	// remove before the load, see SetEnvs
+	job.Spec.Envs = sortedEnvs(mapEnvs)
+	err := loadJobSecrets(ctx, job)
+	if err != nil {
+		return err
 	}
-	sort.Slice(job.Spec.Envs, func(i, j int) bool {
-		return job.Spec.Envs[i].Name < job.Spec.Envs[j].Name
-	})
 
-	err := updateJobDB(ctx, job)
+	err = saveJobEnvField(ctx, job, provision.EnvsField, nil)
 	if err != nil {
 		return err
 	}
@@ -612,6 +621,76 @@ func UnsetEnvs(ctx context.Context, job *jobTypes.Job, unsetEnvs bindTypes.Unset
 		return err
 	}
 	return prov.EnsureJob(ctx, job)
+}
+
+func sortedEnvs(envs map[string]bindTypes.EnvVar) []bindTypes.EnvVar {
+	return slices.SortedFunc(maps.Values(envs), func(a, b bindTypes.EnvVar) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+}
+
+// loadJobSecrets fills the job with the values of its private variables. A
+// write to the secret storage replaces the full set, so it needs all of them.
+func loadJobSecrets(ctx context.Context, job *jobTypes.Job) error {
+	jobWithSecrets, err := provision.ResolveJobSecrets(ctx, job)
+	if err != nil {
+		return err
+	}
+	job.Spec.Envs, job.Spec.ServiceEnvs = jobWithSecrets.Spec.Envs, jobWithSecrets.Spec.ServiceEnvs
+	return nil
+}
+
+// saveJobEnvField saves the envs of the job. changed is the field that the
+// caller changed. With the secret storage enabled, it writes the private
+// values of the job to the storage first, which also migrates the job. The
+// job must hold the values, see loadJobSecrets.
+func saveJobEnvField(ctx context.Context, job *jobTypes.Job, changed provision.EnvField, added []bindTypes.ServiceEnvVar) error {
+	set := mongoBSON.M{}
+	update := mongoBSON.M{"$set": set}
+	removeOld := func(context.Context) error { return nil }
+	rollback := func(context.Context) {}
+	both := false
+	if servicemanager.Secret.Enabled() {
+		wasPruned := job.SecretStorage != nil && job.SecretStorage.Pruned
+		var err error
+		removeOld, rollback, err = provision.StoreJobSecrets(ctx, job, changed, added)
+		if err != nil {
+			return err
+		}
+		set["secretstorage"] = job.SecretStorage
+		// Only a prune, or the way back from one, changes the other field.
+		// In any other case this copy of it can be out of date, so leave it.
+		both = wasPruned != job.SecretStorage.Pruned
+	} else if job.SecretStorage != nil {
+		// The storage was disabled after a dual write. The database is the
+		// source again and the copy in the storage is now out of date, so
+		// the job goes back to the state of a job that never migrated.
+		job.SecretStorage = nil
+		update["$unset"] = mongoBSON.M{"secretstorage": ""}
+	}
+	if both || changed == provision.EnvsField {
+		set["spec.envs"] = job.Spec.Envs
+	}
+	if both || changed == provision.ServiceEnvsField {
+		set["spec.serviceenvs"] = job.Spec.ServiceEnvs
+	}
+	collection, err := storagev2.JobsCollection()
+	if err != nil {
+		rollback(ctx)
+		return err
+	}
+	_, err = collection.UpdateOne(ctx, mongoBSON.M{"name": job.Name}, update)
+	if err != nil {
+		// the storage must not keep a value that the database refused
+		rollback(ctx)
+		return err
+	}
+	// The envs are saved. An old variable left in the storage does no harm,
+	// and the next write removes it, so this error does not fail the write.
+	if err = removeOld(ctx); err != nil {
+		log.Errorf("[save-job-envs: %s] %s", job.Name, err)
+	}
+	return nil
 }
 
 func shouldUpdateJobProvision(job *jobTypes.Job) bool {

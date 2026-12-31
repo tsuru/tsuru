@@ -5,14 +5,18 @@
 package job
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 
 	"github.com/pkg/errors"
+	"github.com/tsuru/config"
 	"github.com/tsuru/tsuru/builder"
 	tsuruEnvs "github.com/tsuru/tsuru/envs"
 	tsuruErrors "github.com/tsuru/tsuru/errors"
+	"github.com/tsuru/tsuru/log"
+	"github.com/tsuru/tsuru/provision"
 	"github.com/tsuru/tsuru/provision/pool"
 	"github.com/tsuru/tsuru/servicemanager"
 	"github.com/tsuru/tsuru/types/app"
@@ -21,6 +25,7 @@ import (
 	jobTypes "github.com/tsuru/tsuru/types/job"
 	provisionTypes "github.com/tsuru/tsuru/types/provision"
 	"github.com/tsuru/tsuru/types/quota"
+	"github.com/tsuru/tsuru/types/secret"
 	"gopkg.in/check.v1"
 )
 
@@ -1495,4 +1500,208 @@ func (s *S) TestRemoveInstanceMultipleServicesEnvs(c *check.C) {
 	createdJob1, err = servicemanager.Job.GetByName(context.TODO(), job1.Name)
 	c.Assert(err, check.IsNil)
 	c.Assert(createdJob1.Spec.ServiceEnvs, check.DeepEquals, []bindTypes.ServiceEnvVar{})
+}
+
+func (s *S) newSecretStorageJob(c *check.C) *jobTypes.Job {
+	s.mockService.Secret.Disabled = false
+	j := jobTypes.Job{
+		Name:      "myjob",
+		TeamOwner: s.team.Name,
+		Pool:      s.Pool,
+		Spec: jobTypes.JobSpec{
+			Schedule: "* * * * *",
+			Container: jobTypes.ContainerInfo{
+				OriginalImageSrc: "alpine:latest",
+				Command:          []string{"echo", "hello!"},
+			},
+		},
+	}
+	err := servicemanager.Job.CreateJob(context.TODO(), &j, s.user)
+	c.Assert(err, check.IsNil)
+	return s.getJob(c)
+}
+
+func (s *S) getJob(c *check.C) *jobTypes.Job {
+	j, err := servicemanager.Job.GetByName(context.TODO(), "myjob")
+	c.Assert(err, check.IsNil)
+	return j
+}
+
+func (s *S) TestSetEnvsSecretStorage(c *check.C) {
+	ctx := context.TODO()
+	config.Set("secrets:storage", "vault")
+	defer config.Unset("secrets:storage")
+	j := s.newSecretStorageJob(c)
+	err := servicemanager.Job.AddServiceEnv(ctx, j, jobTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+	err = SetEnvs(ctx, s.getJob(c), bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{
+		{Name: "PRIV", Value: "s3cret"},
+		{Name: "PUB", Value: "visible", Public: true},
+	}})
+	c.Assert(err, check.IsNil)
+
+	// dual write: the values are in the storage and in the database
+	values, err := s.mockService.Secret.Get(ctx, "jobs/myjob")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"PRIV": "s3cret"})
+	values, err = s.mockService.Secret.Get(ctx, "jobs/myjob/services/service/instance")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"DATABASE_HOST": "localhost"})
+	j = s.getJob(c)
+	c.Assert(j.SecretStorage, check.DeepEquals, &secret.Marker{Backend: "vault", Pruned: false})
+	c.Assert(j.Spec.Envs[0], check.DeepEquals, bindTypes.EnvVar{Name: "PRIV", Value: "s3cret"})
+	c.Assert(j.Spec.ServiceEnvs[0].Value, check.Equals, "localhost")
+
+	// prune: a write removes every private value from the database and keeps
+	// the values that it does not change in the storage
+	config.Set("secrets:prune-mongodb", true)
+	defer config.Unset("secrets:prune-mongodb")
+	err = SetEnvs(ctx, j, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "OTHER", Value: "0ther"}}})
+	c.Assert(err, check.IsNil)
+	err = UnsetEnvs(ctx, s.getJob(c), bindTypes.UnsetEnvArgs{VariableNames: []string{"OTHER"}})
+	c.Assert(err, check.IsNil)
+	j = s.getJob(c)
+	c.Assert(j.SecretStorage, check.DeepEquals, &secret.Marker{Backend: "vault", Pruned: true})
+	c.Assert(j.Spec.Envs, check.DeepEquals, []bindTypes.EnvVar{
+		{Name: "PRIV"},
+		{Name: "PUB", Value: "visible", Public: true},
+	})
+	c.Assert(j.Spec.ServiceEnvs[0].Value, check.Equals, "")
+	values, err = s.mockService.Secret.Get(ctx, "jobs/myjob")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"PRIV": "s3cret"})
+	values, err = s.mockService.Secret.Get(ctx, "jobs/myjob/services/service/instance")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"DATABASE_HOST": "localhost"})
+
+	// without prune, the next write puts the values in the database again
+	config.Set("secrets:prune-mongodb", false)
+	err = SetEnvs(ctx, j, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PUB", Value: "changed", Public: true}}})
+	c.Assert(err, check.IsNil)
+	j = s.getJob(c)
+	c.Assert(j.SecretStorage, check.DeepEquals, &secret.Marker{Backend: "vault", Pruned: false})
+	c.Assert(j.Spec.Envs[0].Value, check.Equals, "s3cret")
+	c.Assert(j.Spec.ServiceEnvs[0].Value, check.Equals, "localhost")
+
+	// with the storage disabled, the database is the source again
+	s.mockService.Secret.Disabled = true
+	err = SetEnvs(ctx, j, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "changed"}}})
+	c.Assert(err, check.IsNil)
+	j = s.getJob(c)
+	c.Assert(j.SecretStorage, check.IsNil)
+	c.Assert(j.Spec.Envs[0].Value, check.Equals, "changed")
+}
+
+func (s *S) TestRemoveServiceEnvWarnsWhenSecretStorageDeleteFails(c *check.C) {
+	ctx := context.TODO()
+	s.newSecretStorageJob(c)
+	bind := jobTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}}
+	err := servicemanager.Job.AddServiceEnv(ctx, s.getJob(c), bind)
+	c.Assert(err, check.IsNil)
+
+	s.mockService.Secret.DeleteErr = errors.New("storage down")
+	var output bytes.Buffer
+	err = servicemanager.Job.RemoveServiceEnv(ctx, s.getJob(c), jobTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "instance", Writer: &output})
+	// the unbind does not fail, because the database no longer lists the bind
+	c.Assert(err, check.IsNil)
+	c.Assert(output.String(), check.Matches, `(?s).*WARNING: the variables were unset, but their values remain in the secret storage: .*instance "instance" of job "myjob".*storage down.*`)
+	c.Assert(s.getJob(c).Spec.ServiceEnvs, check.HasLen, 0)
+
+	// without a writer, the unbind only logs the error
+	err = servicemanager.Job.AddServiceEnv(ctx, s.getJob(c), bind)
+	c.Assert(err, check.IsNil)
+	err = servicemanager.Job.RemoveServiceEnv(ctx, s.getJob(c), jobTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "instance"})
+	c.Assert(err, check.IsNil)
+}
+
+func (s *S) TestSetEnvsSecretStorageRollsBackWhenDatabaseFails(c *check.C) {
+	ctx := context.TODO()
+	s.newSecretStorageJob(c)
+	err := SetEnvs(ctx, s.getJob(c), bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "old"}}})
+	c.Assert(err, check.IsNil)
+
+	// the mock storage ignores the context, so only the database write fails
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	err = SetEnvs(canceled, s.getJob(c), bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "new"}}})
+	c.Assert(err, check.NotNil)
+
+	values, err := s.mockService.Secret.Get(ctx, "jobs/myjob")
+	c.Assert(err, check.IsNil)
+	c.Assert(values["PRIV"], check.Equals, "old")
+}
+
+func (s *S) TestUnsetEnvsLogsWhenTheRemovalOfTheOldSecretFails(c *check.C) {
+	ctx := context.TODO()
+	s.newSecretStorageJob(c)
+	var logs bytes.Buffer
+	log.SetLogger(log.NewWriterLogger(&logs, true))
+	defer log.SetLogger(nil)
+	err := SetEnvs(ctx, s.getJob(c), bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+	c.Assert(err, check.IsNil)
+	c.Assert(logs.String(), check.Not(check.Matches), `(?s).*save-job-envs.*`)
+
+	// the first write keeps PRIV, and the second one, after the database, removes it
+	s.mockService.Secret.FailPutCall = 2
+	err = UnsetEnvs(ctx, s.getJob(c), bindTypes.UnsetEnvArgs{VariableNames: []string{"PRIV"}})
+	// the unset does not fail, because the database no longer lists the variable
+	c.Assert(err, check.IsNil)
+	c.Assert(logs.String(), check.Matches, `(?s).*\[save-job-envs: myjob\] unable to write the private variables of job "myjob" to the secret storage: storage down.*`)
+	c.Assert(s.getJob(c).Spec.Envs, check.HasLen, 0)
+}
+
+func (s *S) TestAddAndRemoveServiceEnvSecretStorage(c *check.C) {
+	ctx := context.TODO()
+	s.newSecretStorageJob(c)
+	config.Set("secrets:prune-mongodb", true)
+	defer config.Unset("secrets:prune-mongodb")
+	for _, instance := range []string{"one", "two"} {
+		err := servicemanager.Job.AddServiceEnv(ctx, s.getJob(c), jobTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+			{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "host-" + instance}, ServiceName: "service", InstanceName: instance},
+		}})
+		c.Assert(err, check.IsNil)
+	}
+	j := s.getJob(c)
+	c.Assert(j.SecretStorage, check.DeepEquals, &secret.Marker{Pruned: true})
+	c.Assert(j.Spec.ServiceEnvs, check.HasLen, 2)
+	c.Assert(j.Spec.ServiceEnvs[0].Value, check.Equals, "")
+	c.Assert(j.Spec.ServiceEnvs[1].Value, check.Equals, "")
+
+	// an unbind deletes the path of its instance and keeps the other one
+	err := servicemanager.Job.RemoveServiceEnv(ctx, j, jobTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "one"})
+	c.Assert(err, check.IsNil)
+	values, err := s.mockService.Secret.Get(ctx, "jobs/myjob/services/service/one")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.HasLen, 0)
+	values, err = s.mockService.Secret.Get(ctx, "jobs/myjob/services/service/two")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"DATABASE_HOST": "host-two"})
+	j = s.getJob(c)
+	c.Assert(j.Spec.ServiceEnvs, check.HasLen, 1)
+	c.Assert(j.Spec.ServiceEnvs[0].InstanceName, check.Equals, "two")
+}
+
+func (s *S) TestRemoveServiceEnvSecretStorageKeepsEnvOfNewerCopy(c *check.C) {
+	ctx := context.TODO()
+	s.newSecretStorageJob(c)
+	err := servicemanager.Job.AddServiceEnv(ctx, s.getJob(c), jobTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+	// the unbind loads its copy of the job before the env write finishes
+	oldCopy := s.getJob(c)
+	err = SetEnvs(ctx, s.getJob(c), bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+	c.Assert(err, check.IsNil)
+
+	err = servicemanager.Job.RemoveServiceEnv(ctx, oldCopy, jobTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "instance"})
+	c.Assert(err, check.IsNil)
+	values, err := s.mockService.Secret.Get(ctx, "jobs/myjob")
+	c.Assert(err, check.IsNil)
+	c.Assert(values["PRIV"], check.Equals, "s3cret")
+	_, err = provision.ResolveJobSecrets(ctx, s.getJob(c))
+	c.Assert(err, check.IsNil)
 }

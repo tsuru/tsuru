@@ -212,6 +212,12 @@ func jobDeploy(w http.ResponseWriter, r *http.Request, t auth.Token) (err error)
 		jobDeployDuration.With(labels).Observe(time.Since(startingDeployTime).Seconds())
 		jobDeploysTotal.With(labels).Inc()
 	}()
+	// the job can change between the first load and the lock, and the deploy
+	// replaces the whole job in the database, so load it again
+	job, err = servicemanager.Job.GetByName(ctx, jobName)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := evt.CancelableContext(ctx)
 	defer cancel()
 
