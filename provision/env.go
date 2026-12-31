@@ -38,6 +38,14 @@ func WebProcessDefaultPort() string {
 // save of the original app. The other fields still point to the data of the
 // original app.
 func ResolveAppSecrets(ctx context.Context, app *appTypes.App) (*appTypes.App, error) {
+	result, err := resolveAppSecrets(ctx, app)
+	if valuesInDatabase(ctx, err, app.SecretStorage) {
+		return app, nil
+	}
+	return result, err
+}
+
+func resolveAppSecrets(ctx context.Context, app *appTypes.App) (*appTypes.App, error) {
 	fromStorage, err := privateValuesInStorage(servicemanager.Secret, app.SecretStorage)
 	if err != nil {
 		return nil, errors.Wrapf(err, "app %q", app.Name)
@@ -59,6 +67,25 @@ func ResolveAppSecrets(ctx context.Context, app *appTypes.App) (*appTypes.App, e
 
 // ResolveJobSecrets does for a job what ResolveAppSecrets does for an app.
 func ResolveJobSecrets(ctx context.Context, job *jobTypes.Job) (*jobTypes.Job, error) {
+	result, err := resolveJobSecrets(ctx, job)
+	if valuesInDatabase(ctx, err, job.SecretStorage) {
+		return job, nil
+	}
+	return result, err
+}
+
+// valuesInDatabase reports whether a failed Get of the storage can fall back
+// to the values in the database: they are still there when the marker is not
+// pruned. A canceled request is not a failure of the storage.
+func valuesInDatabase(ctx context.Context, err error, marker *secret.Marker) bool {
+	if !errors.As(err, new(storageGetError)) || ctx.Err() != nil || marker.Pruned {
+		return false
+	}
+	log.Errorf("[secret-storage] %s. Using the private variables in the database", err)
+	return true
+}
+
+func resolveJobSecrets(ctx context.Context, job *jobTypes.Job) (*jobTypes.Job, error) {
 	fromStorage, err := privateValuesInStorage(servicemanager.Secret, job.SecretStorage)
 	if err != nil {
 		return nil, errors.Wrapf(err, "job %q", job.Name)

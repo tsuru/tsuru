@@ -70,3 +70,27 @@ func (s *S) TestResolveJobSecretsWithFallback(c *check.C) {
 	_, err = provision.ResolveJobSecretsWithFallback(canceled, j, nil)
 	c.Assert(err, check.ErrorMatches, `unable to read the private variables of job "myjob" from the secret storage: vault is down`)
 }
+
+// In dual-write mode the database holds current values, so a
+// storage outage must not fail the read.
+func (s *S) TestResolveSecretsUseTheDatabaseWhenNotPruned(c *check.C) {
+	s.mockService.Secret.Disabled = false
+	s.mockService.Secret.GetErr = errors.New("vault is down")
+	a := &appTypes.App{
+		Name:          "myapp",
+		Env:           map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV", Value: "s3cret"}},
+		SecretStorage: &secret.Marker{Backend: "vault"},
+	}
+	gotApp, err := provision.ResolveAppSecrets(context.TODO(), a)
+	c.Assert(err, check.IsNil)
+	c.Assert(gotApp.Env["PRIV"].Value, check.Equals, "s3cret")
+
+	j := &jobTypes.Job{
+		Name:          "myjob",
+		Spec:          jobTypes.JobSpec{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}},
+		SecretStorage: &secret.Marker{Backend: "vault"},
+	}
+	gotJob, err := provision.ResolveJobSecrets(context.TODO(), j)
+	c.Assert(err, check.IsNil)
+	c.Assert(gotJob.Spec.Envs[0].Value, check.Equals, "s3cret")
+}
