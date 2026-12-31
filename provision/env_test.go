@@ -264,6 +264,32 @@ func (s *S) TestStoreAppSecrets(c *check.C) {
 	c.Assert(storage.Puts, check.DeepEquals, []string{appPath, db1Path})
 }
 
+func (s *S) TestStoreAppSecretsSkipsAnEmptyPath(c *check.C) {
+	ctx := context.TODO()
+	s.mockService.Secret.Disabled = false
+	storage := s.mockService.Secret
+	a := &appTypes.App{
+		Name: "myapp",
+		Env:  map[string]bindTypes.EnvVar{"PUB": {Name: "PUB", Value: "1", Public: true}},
+	}
+
+	// no private variable, in the write and in the storage: no write
+	removeOld, _, err := provision.StoreAppSecrets(ctx, a, provision.EnvsField, nil)
+	c.Assert(err, check.IsNil)
+	c.Assert(removeOld(ctx), check.IsNil)
+	c.Assert(storage.Puts, check.HasLen, 0)
+
+	// the unset of the last private variable still empties the path
+	err = storage.Put(ctx, "apps/myapp", secret.Values{"PRIV": "old"})
+	c.Assert(err, check.IsNil)
+	removeOld, _, err = provision.StoreAppSecrets(ctx, a, provision.EnvsField, nil)
+	c.Assert(err, check.IsNil)
+	c.Assert(removeOld(ctx), check.IsNil)
+	values, err := storage.Get(ctx, "apps/myapp")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.HasLen, 0)
+}
+
 func (s *S) TestStoreAppSecretsWritesOnlyChangedPaths(c *check.C) {
 	ctx := context.TODO()
 	s.mockService.Secret.Disabled = false
