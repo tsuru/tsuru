@@ -3469,8 +3469,10 @@ func (s *S) TestSetEnvTsuruInternalEnvorimentVariableInApp(c *check.C) {
 }
 
 // serveWhileBindHoldsTheLock sends the request while a bind holds the lock of
-// a new app, with secrets:prune-mongodb. The bind adds a service env and then
-// releases the lock. It returns the app as the database has it at the end.
+// a new app, with secrets:prune-mongodb. The lock holder adds a private
+// service env and the private variable HELD_VAR, and then releases the lock.
+// It returns the app as the database has it at the end, which is nil when the
+// request removed the app.
 func (s *S) serveWhileBindHoldsTheLock(c *check.C, method, path, body string) *appTypes.App {
 	ctx := context.TODO()
 	s.mockService.Secret.Disabled = false
@@ -3505,16 +3507,30 @@ func (s *S) serveWhileBindHoldsTheLock(c *check.C, method, path, body string) *a
 	bound, err := app.GetByName(ctx, a.Name)
 	c.Assert(err, check.IsNil)
 	err = app.AddInstance(ctx, bound, bindTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
-		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_PORT", Value: "3306", Public: true}, ServiceName: "service", InstanceName: "instance"},
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_PASSWORD", Value: "s3cret"}, ServiceName: "service", InstanceName: "instance"},
 	}})
+	c.Assert(err, check.IsNil)
+	// An env write saves only the envs, so a bind alone does not show that
+	// the handler used an old copy.
+	err = app.SetEnvs(ctx, bound, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "HELD_VAR", Value: "s3cret"}}})
 	c.Assert(err, check.IsNil)
 	c.Assert(bindEvt.Done(ctx, nil), check.IsNil)
 
 	<-done
 	c.Assert(recorder.Code, check.Equals, http.StatusOK)
-	dbApp, err := app.GetByName(ctx, a.Name)
-	c.Assert(err, check.IsNil)
+	dbApp, _ := app.GetByName(ctx, a.Name)
 	return dbApp
+}
+
+func (s *S) TestAppDeleteDeletesSecretPathOfBindThatHeldTheLock(c *check.C) {
+	dbApp := s.serveWhileBindHoldsTheLock(c, "DELETE", "/apps/black-dog", "")
+	c.Assert(dbApp, check.IsNil)
+	// the first copy of the handler did not have this bind
+	for _, path := range []string{"apps/black-dog", "apps/black-dog/services/service/instance"} {
+		values, err := s.mockService.Secret.Get(context.TODO(), path)
+		c.Assert(err, check.IsNil)
+		c.Assert(values, check.HasLen, 0, check.Commentf(path))
+	}
 }
 
 func (s *S) TestSetEnvSecretStoragePruneKeepsBindThatHeldTheLock(c *check.C) {
@@ -3522,17 +3538,20 @@ func (s *S) TestSetEnvSecretStoragePruneKeepsBindThatHeldTheLock(c *check.C) {
 	c.Assert(err, check.IsNil)
 	dbApp := s.serveWhileBindHoldsTheLock(c, "POST", "/apps/black-dog/env", v.Encode())
 	c.Assert(dbApp.Env["MY_VAR"].Value, check.Equals, "1")
+	c.Assert(dbApp.Env["HELD_VAR"].Name, check.Equals, "HELD_VAR")
 	c.Assert(dbApp.ServiceEnvs, check.HasLen, 1)
 }
 
 func (s *S) TestUnsetEnvSecretStoragePruneKeepsBindThatHeldTheLock(c *check.C) {
 	dbApp := s.serveWhileBindHoldsTheLock(c, "DELETE", "/apps/black-dog/env?noRestart=true&env=MY_VAR", "")
+	c.Assert(dbApp.Env["HELD_VAR"].Name, check.Equals, "HELD_VAR")
 	c.Assert(dbApp.ServiceEnvs, check.HasLen, 1)
 }
 
 func (s *S) TestUpdateAppKeepsBindThatHeldTheLock(c *check.C) {
 	dbApp := s.serveWhileBindHoldsTheLock(c, "PUT", "/apps/black-dog", "description=my app description&noRestart=true")
 	c.Assert(dbApp.Description, check.Equals, "my app description")
+	c.Assert(dbApp.Env["HELD_VAR"].Name, check.Equals, "HELD_VAR")
 	c.Assert(dbApp.ServiceEnvs, check.HasLen, 1)
 }
 

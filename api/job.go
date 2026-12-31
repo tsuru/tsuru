@@ -590,6 +590,12 @@ func deleteJob(w http.ResponseWriter, r *http.Request, t auth.Token) (err error)
 		return err
 	}
 	defer func() { evt.Done(ctx, err) }()
+	// the job can change before event.New takes the lock, and RemoveJob
+	// deletes the storage paths of the binds in this copy, so load it again
+	j, err = getJob(ctx, name)
+	if err != nil {
+		return err
+	}
 	err = servicemanager.Job.RemoveJobProv(ctx, j)
 	if err != nil {
 		return err

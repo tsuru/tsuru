@@ -11,7 +11,8 @@ import (
 	"sync"
 )
 
-// ErrMockStorageDown is the error of a write that FailPutCall makes fail.
+// ErrMockStorageDown is the error of a call that FailPutCall or FailDeleteCall
+// makes fail.
 var ErrMockStorageDown = errors.New("storage down")
 
 var _ SecretStorage = &MockSecretStorage{}
@@ -24,7 +25,8 @@ type MockSecretStorage struct {
 	// GetErr, PutErr and DeleteErr make every call of that kind fail.
 	GetErr, PutErr, DeleteErr error
 	// FailPutCall makes one write fail: the write number FailPutCall from now.
-	FailPutCall int
+	// FailDeleteCall does the same for one delete.
+	FailPutCall, FailDeleteCall int
 	// LateFailPutCall makes one write apply and still fail, like a write that
 	// the storage commits but answers after the timeout of the client: the
 	// write number LateFailPutCall from now.
@@ -76,6 +78,12 @@ func (m *MockSecretStorage) Put(ctx context.Context, path string, values Values)
 func (m *MockSecretStorage) Delete(ctx context.Context, path string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.FailDeleteCall > 0 {
+		m.FailDeleteCall--
+		if m.FailDeleteCall == 0 {
+			return ErrMockStorageDown
+		}
+	}
 	if m.DeleteErr != nil {
 		return m.DeleteErr
 	}

@@ -107,6 +107,11 @@ func (*jobService) RemoveJob(ctx context.Context, job *jobTypes.Job) error {
 	if result.DeletedCount == 0 {
 		return jobTypes.ErrJobNotFound
 	}
+	// The job is gone from the database, so this error does not fail the
+	// removal. The paths stay in the storage, and nothing reads them.
+	if err = provision.DeleteJobSecrets(ctx, job); err != nil {
+		log.Errorf("[remove-job: %s] %s", job.Name, err)
+	}
 
 	servicemanager.TeamQuota.Inc(ctx, &authTypes.Team{Name: job.TeamOwner}, -1)
 	var user *auth.User

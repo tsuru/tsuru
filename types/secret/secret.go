@@ -24,7 +24,8 @@ type SecretStorage interface {
 	Get(ctx context.Context, path string) (Values, error)
 	// Put replaces the whole content of path.
 	Put(ctx context.Context, path string, values Values) error
-	// Delete permanently removes path and all of its versions.
+	// Delete permanently removes path and all of its versions. A path that
+	// does not exist returns a nil error.
 	Delete(ctx context.Context, path string) error
 }
 

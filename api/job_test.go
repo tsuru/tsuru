@@ -2402,12 +2402,11 @@ func (s *changeAfterFirstLoadJobService) GetByName(ctx context.Context, name str
 	return j, err
 }
 
-// serveWhileJobMigrates sends the request to a job that an env write migrates,
-// with secrets:prune-mongodb, between the first load of the handler and its
-// event. The job is bound to the instance my-mysql of the service mysql, and
-// the instance other-mysql is free. The handler must not save its old copy
-// over the migrated job.
-func (s *S) serveWhileJobMigrates(c *check.C, method, url, contentType, body string) {
+// serveWhileJobChanges sends the request to a job, and runs change on the
+// current job between the first load of the handler and its event, with
+// secrets:prune-mongodb. The job is bound to the instance my-mysql of the
+// service mysql, and the instance other-mysql is free.
+func (s *S) serveWhileJobChanges(c *check.C, method, url, contentType, body string, change func(*jobTypes.Job) error) {
 	ctx := context.TODO()
 	oldProvisioner := provision.DefaultProvisioner
 	defer func() { provision.DefaultProvisioner = oldProvisioner }()
@@ -2459,8 +2458,7 @@ func (s *S) serveWhileJobMigrates(c *check.C, method, url, contentType, body str
 	servicemanager.Job = &changeAfterFirstLoadJobService{JobService: jobService, change: func() {
 		current, getErr := jobService.GetByName(ctx, j.Name)
 		c.Assert(getErr, check.IsNil)
-		setErr := job.SetEnvs(ctx, current, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
-		c.Assert(setErr, check.IsNil)
+		c.Assert(change(current), check.IsNil)
 	}}
 
 	request, err := http.NewRequest(method, url, strings.NewReader(body))
@@ -2470,9 +2468,19 @@ func (s *S) serveWhileJobMigrates(c *check.C, method, url, contentType, body str
 	recorder := httptest.NewRecorder()
 	s.testServer.ServeHTTP(recorder, request)
 	c.Assert(recorder.Code < http.StatusBadRequest, check.Equals, true, check.Commentf("status %d: %s", recorder.Code, recorder.Body.String()))
+}
+
+// serveWhileJobMigrates sends the request to a job that an env write migrates
+// between the first load of the handler and its event. The handler must not
+// save its old copy over the migrated job.
+func (s *S) serveWhileJobMigrates(c *check.C, method, url, contentType, body string) {
+	ctx := context.TODO()
+	s.serveWhileJobChanges(c, method, url, contentType, body, func(current *jobTypes.Job) error {
+		return job.SetEnvs(ctx, current, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+	})
 
 	// the job is still migrated, and it still has the variable of the env write
-	got, err := jobService.GetByName(ctx, j.Name)
+	got, err := servicemanager.Job.GetByName(ctx, "test-job")
 	c.Assert(err, check.IsNil)
 	c.Assert(got.SecretStorage, check.DeepEquals, &secret.Marker{Pruned: true})
 	resolved, err := provision.ResolveJobSecrets(ctx, got)
@@ -2502,6 +2510,30 @@ func (s *S) TestUpdateJobKeepsJobThatMigratedAfterTheFirstLoad(c *check.C) {
 
 func (s *S) TestBindJobKeepsJobThatMigratedAfterTheFirstLoad(c *check.C) {
 	s.serveWhileJobMigrates(c, "PUT", "/services/mysql/instances/other-mysql/jobs/test-job", formContentType, "")
+}
+
+func (s *S) TestDeleteJobDeletesSecretPathOfBindAddedAfterTheFirstLoad(c *check.C) {
+	ctx := context.TODO()
+	const bindPath = "jobs/test-job/services/mysql/other-mysql"
+	s.serveWhileJobChanges(c, "DELETE", "/jobs/test-job", formContentType, "", func(current *jobTypes.Job) error {
+		err := servicemanager.Job.AddServiceEnv(ctx, current, jobTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+			{EnvVar: bindTypes.EnvVar{Name: "DATABASE_USER", Value: "root"}, ServiceName: "mysql", InstanceName: "other-mysql"},
+		}})
+		c.Assert(err, check.IsNil)
+		values, err := s.mockService.Secret.Get(ctx, bindPath)
+		c.Assert(err, check.IsNil)
+		c.Assert(values, check.DeepEquals, secret.Values{"DATABASE_USER": "root"})
+		return nil
+	})
+
+	_, err := servicemanager.Job.GetByName(ctx, "test-job")
+	c.Assert(err, check.Equals, jobTypes.ErrJobNotFound)
+	// the first copy of the handler did not have this bind
+	for _, path := range []string{"jobs/test-job", "jobs/test-job/services/mysql/my-mysql", bindPath} {
+		values, err := s.mockService.Secret.Get(ctx, path)
+		c.Assert(err, check.IsNil)
+		c.Assert(values, check.HasLen, 0, check.Commentf(path))
+	}
 }
 
 func (s *S) TestUnbindJobKeepsJobThatMigratedAfterTheFirstLoad(c *check.C) {

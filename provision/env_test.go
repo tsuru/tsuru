@@ -338,6 +338,73 @@ func (s *S) TestStoreJobSecrets(c *check.C) {
 	c.Assert(values, check.DeepEquals, secret.Values{"DB_PASS": "one"})
 }
 
+func (s *S) TestDeleteAppAndJobSecrets(c *check.C) {
+	ctx := context.TODO()
+	storage := s.mockService.Secret
+	serviceEnvs := []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DB_USER"}, ServiceName: "mysql", InstanceName: "db1"},
+		{EnvVar: bindTypes.EnvVar{Name: "DB_PASS"}, ServiceName: "mysql", InstanceName: "db1"},
+		{EnvVar: bindTypes.EnvVar{Name: "DB_PASS"}, ServiceName: "mysql", InstanceName: "db2"},
+	}
+	a := &appTypes.App{Name: "myapp", ServiceEnvs: serviceEnvs}
+	j := &jobTypes.Job{Name: "myjob", Spec: jobTypes.JobSpec{ServiceEnvs: serviceEnvs}}
+	paths := []string{
+		"apps/myapp", "apps/myapp/services/mysql/db1", "apps/myapp/services/mysql/db2",
+		"jobs/myjob", "jobs/myjob/services/mysql/db1", "jobs/myjob/services/mysql/db2",
+	}
+	fill := func() {
+		for _, path := range append(paths, "apps/other") {
+			c.Assert(storage.Put(ctx, path, secret.Values{"A": "1"}), check.IsNil)
+		}
+	}
+	left := func() []string {
+		var withValues []string
+		for _, path := range paths {
+			values, err := storage.Get(ctx, path)
+			c.Assert(err, check.IsNil)
+			if len(values) > 0 {
+				withValues = append(withValues, path)
+			}
+		}
+		return withValues
+	}
+
+	// a disabled storage gets no call
+	fill()
+	storage.DeleteErr = errors.New("storage down")
+	c.Assert(provision.DeleteAppSecrets(ctx, a), check.IsNil)
+	c.Assert(provision.DeleteJobSecrets(ctx, j), check.IsNil)
+
+	storage.Disabled = false
+	err := provision.DeleteAppSecrets(ctx, a)
+	c.Assert(err, check.ErrorMatches, `unable to remove the private variables of app "myapp" from the secret storage: storage down`)
+	err = provision.DeleteJobSecrets(ctx, j)
+	c.Assert(err, check.ErrorMatches, `unable to remove the private variables of job "myjob" from the secret storage: storage down`)
+	c.Assert(left(), check.DeepEquals, paths)
+
+	// one delete that fails does not stop the delete of the other paths
+	storage.DeleteErr, storage.FailDeleteCall = nil, 1
+	err = provision.DeleteAppSecrets(ctx, a)
+	c.Assert(err, check.ErrorMatches, `unable to remove the private variables of app "myapp" from the secret storage: storage down`)
+	c.Assert(left(), check.HasLen, 4)
+
+	// the error is the one of the first delete that fails
+	fill()
+	storage.FailDeleteCall, storage.DeleteErr = 1, errors.New("later error")
+	err = provision.DeleteAppSecrets(ctx, a)
+	c.Assert(err, check.ErrorMatches, `.*: storage down`)
+
+	storage.DeleteErr = nil
+	c.Assert(provision.DeleteAppSecrets(ctx, a), check.IsNil)
+	c.Assert(left(), check.DeepEquals, paths[3:])
+	c.Assert(provision.DeleteJobSecrets(ctx, j), check.IsNil)
+	c.Assert(left(), check.HasLen, 0)
+	// the paths of another owner stay
+	values, err := storage.Get(ctx, "apps/other")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"A": "1"})
+}
+
 func (s *S) TestStoreAppSecretsRollbackOfAWriteThatAppliedAndFailed(c *check.C) {
 	ctx := context.TODO()
 	s.mockService.Secret.Disabled = false

@@ -1654,6 +1654,24 @@ func (s *S) TestUnsetEnvsLogsWhenTheRemovalOfTheOldSecretFails(c *check.C) {
 	c.Assert(s.getJob(c).Spec.Envs, check.HasLen, 0)
 }
 
+func (s *S) TestRemoveJobLogsWhenSecretStorageDeleteFails(c *check.C) {
+	ctx := context.TODO()
+	var logs bytes.Buffer
+	log.SetLogger(log.NewWriterLogger(&logs, true))
+	defer log.SetLogger(nil)
+	err := servicemanager.Job.RemoveJob(ctx, s.newSecretStorageJob(c))
+	c.Assert(err, check.IsNil)
+	c.Assert(logs.String(), check.Not(check.Matches), `(?s).*remove-job.*`)
+
+	s.mockService.Secret.DeleteErr = errors.New("storage down")
+	err = servicemanager.Job.RemoveJob(ctx, s.newSecretStorageJob(c))
+	// the removal does not fail, because the job is gone from the database
+	c.Assert(err, check.IsNil)
+	c.Assert(logs.String(), check.Matches, `(?s).*\[remove-job: myjob\] unable to remove the private variables of job "myjob" from the secret storage: storage down.*`)
+	_, err = servicemanager.Job.GetByName(ctx, "myjob")
+	c.Assert(err, check.Equals, jobTypes.ErrJobNotFound)
+}
+
 func (s *S) TestAddAndRemoveServiceEnvSecretStorage(c *check.C) {
 	ctx := context.TODO()
 	s.newSecretStorageJob(c)
@@ -1704,4 +1722,23 @@ func (s *S) TestRemoveServiceEnvSecretStorageKeepsEnvOfNewerCopy(c *check.C) {
 	c.Assert(values["PRIV"], check.Equals, "s3cret")
 	_, err = provision.ResolveJobSecrets(ctx, s.getJob(c))
 	c.Assert(err, check.IsNil)
+}
+
+func (s *S) TestRemoveJobSecretStorage(c *check.C) {
+	ctx := context.TODO()
+	j := s.newSecretStorageJob(c)
+	err := SetEnvs(ctx, j, bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+	c.Assert(err, check.IsNil)
+	err = servicemanager.Job.AddServiceEnv(ctx, s.getJob(c), jobTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+
+	err = servicemanager.Job.RemoveJob(ctx, s.getJob(c))
+	c.Assert(err, check.IsNil)
+	for _, path := range []string{"jobs/myjob", "jobs/myjob/services/service/instance"} {
+		values, err := s.mockService.Secret.Get(ctx, path)
+		c.Assert(err, check.IsNil)
+		c.Assert(values, check.HasLen, 0, check.Commentf("path %s", path))
+	}
 }

@@ -820,6 +820,12 @@ func Delete(ctx context.Context, app *appTypes.App, evt *event.Event, requestID 
 	}
 	if err != nil {
 		logErr("Unable to remove app from db", err)
+	} else {
+		// after the database, so that a failed removal keeps an app that works
+		err = provision.DeleteAppSecrets(ctx, app)
+		if err != nil {
+			logErr("Secret storage", err)
+		}
 	}
 	// NOTE: some provisioners hold apps' info on their own (e.g. apps.tsuru.io
 	// CustomResource on Kubernetes). Deleting the app on provisioner as the last

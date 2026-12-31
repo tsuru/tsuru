@@ -6,6 +6,7 @@ package secret
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -51,6 +52,40 @@ func TestMockSecretStorage(t *testing.T) {
 	require.Empty(t, got)
 
 	require.False(t, (&MockSecretStorage{Disabled: true}).Enabled())
+}
+
+func TestMockSecretStorageFailures(t *testing.T) {
+	ctx := context.Background()
+	errDown := errors.New("down")
+	s := &MockSecretStorage{}
+	require.NoError(t, s.Put(ctx, "a", Values{"A": "1"}))
+	require.NoError(t, s.Put(ctx, "b", Values{"B": "1"}))
+	require.Equal(t, []string{"a", "b"}, s.Puts)
+
+	// the second call from now fails, one time
+	s.FailPutCall = 2
+	require.NoError(t, s.Put(ctx, "a", Values{"A": "2"}))
+	require.ErrorIs(t, s.Put(ctx, "b", Values{"B": "2"}), ErrMockStorageDown)
+	require.NoError(t, s.Put(ctx, "b", Values{"B": "3"}))
+	require.Equal(t, []string{"a", "b", "a", "b"}, s.Puts)
+	s.FailDeleteCall = 2
+	require.NoError(t, s.Delete(ctx, "a"))
+	require.ErrorIs(t, s.Delete(ctx, "b"), ErrMockStorageDown)
+	got, err := s.Get(ctx, "b")
+	require.NoError(t, err)
+	require.Equal(t, Values{"B": "3"}, got)
+	require.NoError(t, s.Delete(ctx, "b"))
+	// the countdown stops at zero, so a later call does not fail
+	require.Zero(t, s.FailPutCall)
+	require.Zero(t, s.FailDeleteCall)
+
+	// every call of a kind fails
+	s.GetErr, s.PutErr, s.DeleteErr = errDown, errDown, errDown
+	_, err = s.Get(ctx, "a")
+	require.ErrorIs(t, err, errDown)
+	require.ErrorIs(t, s.Put(ctx, "a", Values{}), errDown)
+	require.ErrorIs(t, s.Delete(ctx, "a"), errDown)
+	require.Len(t, s.Puts, 4)
 }
 
 func TestMockSecretStorageFailPutCall(t *testing.T) {
