@@ -116,3 +116,10 @@ func TestMockSecretStorageFailPutCall(t *testing.T) {
 	require.Equal(t, []string{"p", "p"}, m.Puts)
 	require.NoError(t, m.Put(ctx, "p", Values{"A": "6"}))
 }
+
+func TestMarkerIsUnresolved(t *testing.T) {
+	var none *Marker
+	require.False(t, none.IsUnresolved())
+	require.False(t, (&Marker{}).IsUnresolved())
+	require.True(t, (&Marker{Unresolved: true}).IsUnresolved())
+}
