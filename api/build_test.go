@@ -196,6 +196,32 @@ func (s *BuildSuite) TestBuildHandler(c *check.C) {
 	}, eventtest.HasEvent)
 }
 
+func (s *BuildSuite) TestBuildEventHasNoPrivateValue(c *check.C) {
+	s.builder.OnBuild = func(app *appTypes.App, evt *event.Event, opts builder.BuildOpts) (appTypes.AppVersion, error) {
+		version, err := servicemanager.AppVersion.NewAppVersion(context.TODO(), appTypes.NewVersionArgs{
+			App:            app,
+			CustomBuildTag: opts.Tag,
+		})
+		c.Assert(err, check.IsNil)
+		return version, version.CommitBuildImage()
+	}
+	a := newAppWithPrivateEnv(c, s.mockService.Secret, s.team, s.user)
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	file, err := writer.CreateFormFile("file", "archive.tar.gz")
+	c.Assert(err, check.IsNil)
+	file.Write([]byte("hello world!"))
+	writer.Close()
+	request, err := http.NewRequest(http.MethodPost, "/apps/otherapp/build?tag=mytag", &body)
+	c.Assert(err, check.IsNil)
+	request.Header.Set("Content-Type", "multipart/form-data; boundary="+writer.Boundary())
+	request.Header.Set("Authorization", "bearer "+s.token.GetValue())
+	recorder := httptest.NewRecorder()
+	RunServer(true).ServeHTTP(recorder, request)
+	c.Assert(recorder.Code, check.Equals, http.StatusOK, check.Commentf(recorder.Body.String()))
+	c.Assert(eventWithoutPrivateValue(a, s.token.GetUserName(), "app.build"), eventtest.HasEvent)
+}
+
 func (s *BuildSuite) TestBuildArchiveURL(c *check.C) {
 	s.builder.OnBuild = func(app *appTypes.App, evt *event.Event, opts builder.BuildOpts) (appTypes.AppVersion, error) {
 		c.Assert(opts.ArchiveURL, check.Equals, "http://something.tar.gz")

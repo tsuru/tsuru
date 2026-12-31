@@ -93,7 +93,7 @@ func build(w http.ResponseWriter, r *http.Request, t auth.Token) (err error) {
 		Kind:          permission.PermAppBuild,
 		RawOwner:      eventTypes.Owner{Type: eventTypes.OwnerTypeUser, Name: userName},
 		RemoteAddr:    r.RemoteAddr,
-		CustomData:    opts,
+		CustomData:    app.DeployEventData(opts),
 		Allowed:       event.Allowed(permission.PermAppReadEvents, contextsForApp(instance)...),
 		AllowedCancel: event.Allowed(permission.PermAppUpdateEvents, contextsForApp(instance)...),
 		Cancelable:    true,
@@ -108,6 +108,12 @@ func build(w http.ResponseWriter, r *http.Request, t auth.Token) (err error) {
 		appBuildDuration.With(labels).Observe(time.Since(startingBuildTime).Seconds())
 		appBuildsTotal.With(labels).Inc()
 	}()
+	// the app can change while event.New waits for the lock, so load it again
+	instance, err = app.GetByName(ctx, appName)
+	if err != nil {
+		return err
+	}
+	opts.App = instance
 	ctx, cancel := evt.CancelableContext(ctx)
 	defer cancel()
 	opts.Event = evt

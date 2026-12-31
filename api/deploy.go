@@ -123,7 +123,7 @@ func deploy(w http.ResponseWriter, r *http.Request, t auth.Token) (err error) {
 		Kind:          permission.PermAppDeploy,
 		RawOwner:      eventTypes.Owner{Type: eventTypes.OwnerTypeUser, Name: userName},
 		RemoteAddr:    r.RemoteAddr,
-		CustomData:    opts,
+		CustomData:    app.DeployEventData(opts),
 		Allowed:       event.Allowed(permission.PermAppReadEvents, contextsForApp(instance)...),
 		AllowedCancel: event.Allowed(permission.PermAppUpdateEvents, contextsForApp(instance)...),
 		Cancelable:    true,
@@ -137,6 +137,12 @@ func deploy(w http.ResponseWriter, r *http.Request, t auth.Token) (err error) {
 		appDeployDuration.With(labels).Observe(time.Since(startingDeployTime).Seconds())
 		appDeploysTotal.With(labels).Inc()
 	}()
+	// the app can change while event.New waits for the lock, so load it again
+	instance, err = app.GetByName(ctx, appName)
+	if err != nil {
+		return err
+	}
+	opts.App = instance
 	ctx, cancel := evt.CancelableContext(ctx)
 	defer cancel()
 	w.Header().Set(eventIDHeader, evt.UniqueID.Hex())
@@ -346,7 +352,7 @@ func deployRollback(w http.ResponseWriter, r *http.Request, t auth.Token) (err e
 		Kind:          permission.PermAppDeploy,
 		Owner:         t,
 		RemoteAddr:    r.RemoteAddr,
-		CustomData:    opts,
+		CustomData:    app.DeployEventData(opts),
 		Allowed:       event.Allowed(permission.PermAppReadEvents, contextsForApp(instance)...),
 		AllowedCancel: event.Allowed(permission.PermAppUpdateEvents, contextsForApp(instance)...),
 		Cancelable:    true,
@@ -355,6 +361,12 @@ func deployRollback(w http.ResponseWriter, r *http.Request, t auth.Token) (err e
 		return err
 	}
 	defer func() { evt.DoneCustomData(ctx, err, map[string]string{"image": imageID}) }()
+	// the app can change while event.New waits for the lock, so load it again
+	instance, err = app.GetByName(ctx, appName)
+	if err != nil {
+		return err
+	}
+	opts.App = instance
 	ctx, cancel := evt.CancelableContext(ctx)
 	defer cancel()
 	opts.Event = evt
@@ -477,7 +489,7 @@ func deployRebuild(w http.ResponseWriter, r *http.Request, t auth.Token) (err er
 		Kind:          permission.PermAppDeploy,
 		Owner:         t,
 		RemoteAddr:    r.RemoteAddr,
-		CustomData:    opts,
+		CustomData:    app.DeployEventData(opts),
 		Allowed:       event.Allowed(permission.PermAppReadEvents, contextsForApp(instance)...),
 		AllowedCancel: event.Allowed(permission.PermAppUpdateEvents, contextsForApp(instance)...),
 		Cancelable:    true,
@@ -486,6 +498,12 @@ func deployRebuild(w http.ResponseWriter, r *http.Request, t auth.Token) (err er
 		return err
 	}
 	defer func() { evt.DoneCustomData(ctx, err, map[string]string{"image": imageID}) }()
+	// the app can change while event.New waits for the lock, so load it again
+	instance, err = app.GetByName(ctx, appName)
+	if err != nil {
+		return err
+	}
+	opts.App = instance
 	ctx, cancel := evt.CancelableContext(ctx)
 	defer cancel()
 	opts.Event = evt
