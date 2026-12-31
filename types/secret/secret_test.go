@@ -52,3 +52,32 @@ func TestMockSecretStorage(t *testing.T) {
 
 	require.False(t, (&MockSecretStorage{Disabled: true}).Enabled())
 }
+
+func TestMockSecretStorageFailPutCall(t *testing.T) {
+	ctx := context.Background()
+	m := &MockSecretStorage{}
+	// with no failure asked, the counters stay at zero
+	require.NoError(t, m.Put(ctx, "p", Values{"A": "0"}))
+	require.Zero(t, m.FailPutCall)
+	require.Zero(t, m.LateFailPutCall)
+
+	// the second write from now fails, and nothing is written
+	m.FailPutCall = 2
+	require.NoError(t, m.Put(ctx, "p", Values{"A": "1"}))
+	require.ErrorIs(t, m.Put(ctx, "p", Values{"A": "2"}), ErrMockStorageDown)
+	require.NoError(t, m.Put(ctx, "p", Values{"A": "3"}))
+	values, err := m.Get(ctx, "p")
+	require.NoError(t, err)
+	require.Equal(t, Values{"A": "3"}, values)
+
+	// the second write from now applies, and still fails
+	m.Puts = nil
+	m.LateFailPutCall = 2
+	require.NoError(t, m.Put(ctx, "p", Values{"A": "4"}))
+	require.ErrorIs(t, m.Put(ctx, "p", Values{"A": "5"}), ErrMockStorageDown)
+	values, err = m.Get(ctx, "p")
+	require.NoError(t, err)
+	require.Equal(t, Values{"A": "5"}, values)
+	require.Equal(t, []string{"p", "p"}, m.Puts)
+	require.NoError(t, m.Put(ctx, "p", Values{"A": "6"}))
+}
