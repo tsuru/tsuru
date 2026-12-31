@@ -16,6 +16,7 @@ import (
 	tsuruEnvs "github.com/tsuru/tsuru/envs"
 	tsuruErrors "github.com/tsuru/tsuru/errors"
 	"github.com/tsuru/tsuru/log"
+	"github.com/tsuru/tsuru/provision"
 	"github.com/tsuru/tsuru/provision/pool"
 	"github.com/tsuru/tsuru/servicemanager"
 	"github.com/tsuru/tsuru/types/app"
@@ -1682,4 +1683,25 @@ func (s *S) TestAddAndRemoveServiceEnvSecretStorage(c *check.C) {
 	j = s.getJob(c)
 	c.Assert(j.Spec.ServiceEnvs, check.HasLen, 1)
 	c.Assert(j.Spec.ServiceEnvs[0].InstanceName, check.Equals, "two")
+}
+
+func (s *S) TestRemoveServiceEnvSecretStorageKeepsEnvOfNewerCopy(c *check.C) {
+	ctx := context.TODO()
+	s.newSecretStorageJob(c)
+	err := servicemanager.Job.AddServiceEnv(ctx, s.getJob(c), jobTypes.AddInstanceArgs{Envs: []bindTypes.ServiceEnvVar{
+		{EnvVar: bindTypes.EnvVar{Name: "DATABASE_HOST", Value: "localhost"}, ServiceName: "service", InstanceName: "instance"},
+	}})
+	c.Assert(err, check.IsNil)
+	// the unbind loads its copy of the job before the env write finishes
+	oldCopy := s.getJob(c)
+	err = SetEnvs(ctx, s.getJob(c), bindTypes.SetEnvArgs{Envs: []bindTypes.EnvVar{{Name: "PRIV", Value: "s3cret"}}})
+	c.Assert(err, check.IsNil)
+
+	err = servicemanager.Job.RemoveServiceEnv(ctx, oldCopy, jobTypes.RemoveInstanceArgs{ServiceName: "service", InstanceName: "instance"})
+	c.Assert(err, check.IsNil)
+	values, err := s.mockService.Secret.Get(ctx, "jobs/myjob")
+	c.Assert(err, check.IsNil)
+	c.Assert(values["PRIV"], check.Equals, "s3cret")
+	_, err = provision.ResolveJobSecrets(ctx, s.getJob(c))
+	c.Assert(err, check.IsNil)
 }
