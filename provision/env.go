@@ -255,6 +255,10 @@ func putSecrets(ctx context.Context, kind secretKind, owner string, valuesByPath
 			rollback(ctx)
 			return nil, nil, errors.Wrapf(err, "unable to read the private variables of %s %q from the secret storage", kind.singular(), owner)
 		}
+		if len(current) == 0 && len(values) == 0 {
+			// nothing to write, and nothing to empty
+			continue
+		}
 		merged := secret.Values{}
 		maps.Copy(merged, current)
 		maps.Copy(merged, values)
