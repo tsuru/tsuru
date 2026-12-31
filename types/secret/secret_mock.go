@@ -25,6 +25,10 @@ type MockSecretStorage struct {
 	GetErr, PutErr, DeleteErr error
 	// FailPutCall makes one write fail: the write number FailPutCall from now.
 	FailPutCall int
+	// LateFailPutCall makes one write apply and still fail, like a write that
+	// the storage commits but answers after the timeout of the client: the
+	// write number LateFailPutCall from now.
+	LateFailPutCall int
 	// Puts records the path of each write that succeeds.
 	Puts []string
 
@@ -60,6 +64,12 @@ func (m *MockSecretStorage) Put(ctx context.Context, path string, values Values)
 		m.data = map[string]Values{}
 	}
 	m.data[path] = maps.Clone(values)
+	if m.LateFailPutCall > 0 {
+		m.LateFailPutCall--
+		if m.LateFailPutCall == 0 {
+			return ErrMockStorageDown
+		}
+	}
 	return nil
 }
 

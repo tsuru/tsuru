@@ -338,6 +338,25 @@ func (s *S) TestStoreJobSecrets(c *check.C) {
 	c.Assert(values, check.DeepEquals, secret.Values{"DB_PASS": "one"})
 }
 
+func (s *S) TestStoreAppSecretsRollbackOfAWriteThatAppliedAndFailed(c *check.C) {
+	ctx := context.TODO()
+	s.mockService.Secret.Disabled = false
+	err := s.mockService.Secret.Put(ctx, "apps/myapp", secret.Values{"PRIV": "old"})
+	c.Assert(err, check.IsNil)
+	a := &appTypes.App{
+		Name: "myapp",
+		Env:  map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV", Value: "new"}},
+	}
+
+	// the storage commits the write, but the client gets an error
+	s.mockService.Secret.LateFailPutCall = 1
+	_, _, err = provision.StoreAppSecrets(ctx, a, provision.EnvsField, nil)
+	c.Assert(err, check.ErrorMatches, `unable to write the private variables of app "myapp" to the secret storage: storage down`)
+	values, err := s.mockService.Secret.Get(ctx, "apps/myapp")
+	c.Assert(err, check.IsNil)
+	c.Assert(values, check.DeepEquals, secret.Values{"PRIV": "old"})
+}
+
 func (s *S) TestStoreAppSecretsRollback(c *check.C) {
 	ctx := context.TODO()
 	const appPath, dbPath = "apps/myapp", "apps/myapp/services/mysql/db1"

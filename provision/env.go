@@ -234,12 +234,13 @@ func putSecrets(ctx context.Context, kind secretKind, owner string, valuesByPath
 		if len(merged) > len(values) {
 			pathsWithOld[path] = values
 		}
+		// before the write: a write that fails can still be applied
+		previous[path] = current
 		err = servicemanager.Secret.Put(ctx, path, merged)
 		if err != nil {
 			rollback(ctx)
 			return nil, nil, errors.Wrapf(err, "unable to write the private variables of %s %q to the secret storage", kind.singular(), owner)
 		}
-		previous[path] = current
 	}
 	removeOld = func(ctx context.Context) error {
 		for path, values := range pathsWithOld {
