@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -748,6 +749,43 @@ func (s *S) TestRestart(c *check.C) {
 	require.NoError(s.t, err)
 	require.Len(s.t, units, 1)
 	require.NotEqual(s.t, id, units[0].ID)
+}
+
+func (s *S) TestRestartWhenTheSecretStorageFails(c *check.C) {
+	a, wait, rollback := s.mock.DefaultReactions(c)
+	defer rollback()
+	s.mockService.Secret.Disabled = false
+	a.Env = map[string]bindTypes.EnvVar{"PRIV": {Name: "PRIV"}}
+	a.SecretStorage = &secretTypes.Marker{Backend: "vault", Pruned: true}
+	err := s.mockService.Secret.Put(context.TODO(), "apps/"+a.Name, secretTypes.Values{"PRIV": "s3cret"})
+	require.NoError(s.t, err)
+	version := newSuccessfulVersion(c, a, map[string][]string{
+		"web": {"python", "myapp.py"},
+	})
+	err = s.p.AddUnits(context.TODO(), a, 1, "web", version, nil)
+	require.NoError(s.t, err)
+	wait()
+	units, err := s.p.Units(context.TODO(), a)
+	require.NoError(s.t, err)
+	require.Len(s.t, units, 1)
+	id := units[0].ID
+
+	// the restart keeps the Secret of the cluster and warns
+	s.mockService.Secret.GetErr = errors.New("vault is down")
+	var out bytes.Buffer
+	err = s.p.Restart(context.TODO(), a, "", version, &out)
+	require.NoError(s.t, err)
+	wait()
+	require.Contains(s.t, out.String(), "WARNING: the secret storage is unavailable")
+	units, err = s.p.Units(context.TODO(), a)
+	require.NoError(s.t, err)
+	require.Len(s.t, units, 1)
+	require.NotEqual(s.t, id, units[0].ID)
+	ns, err := s.client.AppNamespace(context.TODO(), a)
+	require.NoError(s.t, err)
+	kept, err := s.client.CoreV1().Secrets(ns).Get(context.TODO(), appSecretPrefix+a.Name+"-web", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.Equal(s.t, []byte("s3cret"), kept.Data["PRIV"])
 }
 
 func (s *S) TestRestartEmptyClusterFallsBackToStoredVersion(c *check.C) {

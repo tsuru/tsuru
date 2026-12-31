@@ -59,11 +59,14 @@ type ServiceManager interface {
 	CurrentLabels(ctx context.Context, a *appTypes.App, processName string, versionNumber int) (*provision.LabelSet, *int32, error)
 	DeployService(ctx context.Context, o DeployServiceOpts) error
 	CleanupServices(ctx context.Context, a *appTypes.App, versionNumber int, preserveOldVersions bool) error
+	// ResolveAppSecrets returns the app with the values of its private
+	// variables, see provision.ResolveAppSecretsWithFallback.
+	ResolveAppSecrets(ctx context.Context, a *appTypes.App) (*appTypes.App, error)
 }
 
 type DeployServiceOpts struct {
 	// App already has the values of its private variables, see
-	// provision.ResolveAppSecrets.
+	// ServiceManager.ResolveAppSecrets.
 	App              *appTypes.App
 	ProcessName      string
 	Labels           *provision.LabelSet
@@ -101,7 +104,7 @@ func RunServicePipeline(ctx context.Context, manager ServiceManager, oldVersionN
 	// read the secret storage once, before any change: every process and the
 	// rollback use the same values, and a storage failure cannot stop the
 	// pipeline between two processes
-	appWithSecrets, err := provision.ResolveAppSecrets(ctx, args.App)
+	appWithSecrets, err := manager.ResolveAppSecrets(ctx, args.App)
 	if err != nil {
 		return err
 	}

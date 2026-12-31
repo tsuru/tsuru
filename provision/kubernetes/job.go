@@ -66,6 +66,9 @@ var (
 
 func buildJobSpec(job *jobTypes.Job, client *ClusterClient, labels, annotations map[string]string) (batchv1.JobSpec, error) {
 	disableSecrets := client.disableSecrets(job.Pool)
+	if disableSecrets && job.SecretStorage.IsUnresolved() {
+		return batchv1.JobSpec{}, errDisabledSecretsUnresolved
+	}
 
 	jSpec := job.Spec
 
@@ -336,22 +339,7 @@ func ensureSecretForJob(ctx context.Context, client *ClusterClient, job *jobType
 		return nil, errors.WithStack(err)
 	}
 
-	data := map[string][]byte{}
-
-	for _, env := range job.Spec.Envs {
-		if env.Public {
-			continue
-		}
-
-		data[env.Name] = []byte(env.Value)
-	}
-
-	for _, env := range job.Spec.ServiceEnvs {
-		if env.Public {
-			continue
-		}
-		data[env.Name] = []byte(env.Value)
-	}
+	data := jobSecretData(job)
 
 	oldSecret, err := client.CoreV1().Secrets(namespace).Get(ctx, secretName, metav1.GetOptions{})
 	oldSecretNotFound := k8sErrors.IsNotFound(err)
@@ -416,9 +404,19 @@ func (p *kubernetesProvisioner) EnsureJob(ctx context.Context, job *jobTypes.Job
 		return err
 	}
 	// read the secret storage once, before any change in the cluster
-	jobWithSecrets, err := provision.ResolveJobSecrets(ctx, job)
+	jobWithSecrets, err := provision.ResolveJobSecretsWithFallback(ctx, job, nil)
 	if err != nil {
 		return err
+	}
+	// unresolved: the secret storage failed, so the job has no private values
+	// and the Secret of the cluster keeps them
+	unresolved := jobWithSecrets.SecretStorage.IsUnresolved()
+	if unresolved {
+		// refuse the job before any change, if the cluster has no Secret
+		err = requireJobSecret(ctx, client, job)
+		if err != nil {
+			return err
+		}
 	}
 	err = ensureServiceAccountForJob(ctx, client, *jobWithSecrets)
 	if err != nil {
@@ -430,12 +428,45 @@ func (p *kubernetesProvisioner) EnsureJob(ctx context.Context, job *jobTypes.Job
 		return err
 	}
 
+	if unresolved {
+		// nothing to write: the Secret stays as it is
+		return nil
+	}
 	_, err = ensureSecretForJob(ctx, client, jobWithSecrets)
 	if err != nil {
 		return err
 	}
 
 	return nil
+}
+
+// requireJobSecret fails if the cluster has no Secret of the job, or if that
+// Secret lacks a private variable of the job, see requireKeptSecret.
+func requireJobSecret(ctx context.Context, client *ClusterClient, job *jobTypes.Job) error {
+	secretName := jobSecretPrefix + job.Name
+	kept, err := client.CoreV1().Secrets(client.PoolNamespace(job.Pool)).Get(ctx, secretName, metav1.GetOptions{})
+	if k8sErrors.IsNotFound(err) {
+		kept = nil
+	} else if err != nil {
+		return errors.WithStack(err)
+	}
+	return requireKeptSecret(secretName, kept, jobSecretData(job))
+}
+
+// jobSecretData returns the private variables of the job, by name.
+func jobSecretData(job *jobTypes.Job) map[string][]byte {
+	data := map[string][]byte{}
+	for _, env := range job.Spec.Envs {
+		if !env.Public {
+			data[env.Name] = []byte(env.Value)
+		}
+	}
+	for _, env := range job.Spec.ServiceEnvs {
+		if !env.Public {
+			data[env.Name] = []byte(env.Value)
+		}
+	}
+	return data
 }
 
 func (p *kubernetesProvisioner) TriggerCron(ctx context.Context, job *jobTypes.Job, pool string) error {

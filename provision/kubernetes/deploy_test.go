@@ -3422,7 +3422,8 @@ func (s *S) TestServiceManagerDeployServiceFromSecretStorage(c *check.C) {
 	waitDep := s.mock.DeploymentReactions(c)
 	defer waitDep()
 	s.mockService.Secret.Disabled = false
-	m := serviceManager{client: s.clusterClient}
+	var out bytes.Buffer
+	m := serviceManager{client: s.clusterClient, writer: &out}
 	a := &appTypes.App{
 		Name:          "myapp",
 		TeamOwner:     s.team.Name,
@@ -3437,24 +3438,60 @@ func (s *S) TestServiceManagerDeployServiceFromSecretStorage(c *check.C) {
 	version := newCommittedVersion(c, a, map[string][]string{
 		"p1": {"cm1"},
 	})
-	deploy := func() {
-		err = servicecommon.RunServicePipeline(context.TODO(), &m, 0, provision.DeployArgs{
+	run := func() error {
+		return servicecommon.RunServicePipeline(context.TODO(), &m, 0, provision.DeployArgs{
 			App:              a,
 			Version:          version,
 			PreserveVersions: true,
 		}, servicecommon.ProcessSpec{
 			"p1": servicecommon.ProcessState{Start: true, Restart: true},
 		})
-		require.NoError(s.t, err)
+	}
+	deploy := func() {
+		require.NoError(s.t, run())
 		waitDep()
 	}
 	ns, err := s.client.AppNamespace(context.TODO(), a)
 	require.NoError(s.t, err)
+	secrets := s.client.Clientset.CoreV1().Secrets(ns)
 
 	deploy()
-	k8sSecret, err := s.client.Clientset.CoreV1().Secrets(ns).Get(context.TODO(), appSecretPrefix+"myapp-p1", metav1.GetOptions{})
+	k8sSecret, err := secrets.Get(context.TODO(), appSecretPrefix+"myapp-p1", metav1.GetOptions{})
 	require.NoError(s.t, err)
 	require.Equal(s.t, []byte("s3cret"), k8sSecret.Data["PRIV"])
+
+	// the storage fails: the deploy keeps the Secret in the cluster
+	s.mockService.Secret.GetErr = errors.New("vault is down")
+	deploy()
+	require.Contains(s.t, out.String(), "WARNING: the secret storage is unavailable")
+	k8sSecret, err = secrets.Get(context.TODO(), appSecretPrefix+"myapp-p1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.Equal(s.t, []byte("s3cret"), k8sSecret.Data["PRIV"])
+	// a private variable that the Secret lacks: the deploy is refused, and it
+	// does not change the Deployment
+	a.Env["OTHER"] = bindTypes.EnvVar{Name: "OTHER"}
+	a.Env["ANOTHER"] = bindTypes.EnvVar{Name: "ANOTHER"}
+	a.Env["NEW"] = bindTypes.EnvVar{Name: "NEW", Value: "1", Public: true}
+	require.ErrorContains(s.t, run(), `the Secret "tsuru-app-myapp-p1" has no value of the private variables ANOTHER, OTHER`)
+	withoutKeys, err := s.client.Clientset.AppsV1().Deployments(ns).Get(context.TODO(), "myapp-p1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.NotContains(s.t, withoutKeys.Spec.Template.Spec.Containers[0].Env, apiv1.EnvVar{Name: "NEW", Value: "1"})
+	delete(a.Env, "OTHER")
+	delete(a.Env, "ANOTHER")
+	delete(a.Env, "NEW")
+	// with no Secret in the cluster, the deploy is refused: it creates no
+	// Secret and does not change the Deployment
+	err = secrets.Delete(context.TODO(), appSecretPrefix+"myapp-p1", metav1.DeleteOptions{})
+	require.NoError(s.t, err)
+	a.Env["NEW"] = bindTypes.EnvVar{Name: "NEW", Value: "1", Public: true}
+	require.ErrorContains(s.t, run(), `the cluster has no Secret "tsuru-app-myapp-p1" to keep`)
+	_, err = secrets.Get(context.TODO(), appSecretPrefix+"myapp-p1", metav1.GetOptions{})
+	require.True(s.t, k8sErrors.IsNotFound(err))
+	refused, err := s.client.Clientset.AppsV1().Deployments(ns).Get(context.TODO(), "myapp-p1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.NotContains(s.t, refused.Spec.Template.Spec.Containers[0].Env, apiv1.EnvVar{Name: "NEW", Value: "1"})
+	delete(a.Env, "NEW")
+	s.mockService.Secret.GetErr = nil
 
 	// with disable-secrets the values go inline in the pod spec
 	s.clusterClient.CustomData[disableSecretsKey] = "true"
@@ -3463,6 +3500,9 @@ func (s *S) TestServiceManagerDeployServiceFromSecretStorage(c *check.C) {
 	dep, err := s.client.Clientset.AppsV1().Deployments(ns).Get(context.TODO(), "myapp-p1", metav1.GetOptions{})
 	require.NoError(s.t, err)
 	require.Contains(s.t, dep.Spec.Template.Spec.Containers[0].Env, apiv1.EnvVar{Name: "PRIV", Value: "s3cret"})
+	// and no Secret keeps them, so a deploy fails when the storage fails
+	s.mockService.Secret.GetErr = errors.New("vault is down")
+	require.ErrorIs(s.t, run(), errDisabledSecretsUnresolved)
 }
 
 func (s *S) TestServiceManagerDeployServiceWithVolumes(c *check.C) {

@@ -136,6 +136,10 @@ func (m *recordManager) DeployService(ctx context.Context, opts DeployServiceOpt
 	return nil
 }
 
+func (m *recordManager) ResolveAppSecrets(ctx context.Context, a *appTypes.App) (*appTypes.App, error) {
+	return provision.ResolveAppSecrets(ctx, a)
+}
+
 func (m *recordManager) CleanupServices(ctx context.Context, a *appTypes.App, versionNumber int, preserveVersions bool) error {
 	call := managerCall{
 		action:           "cleanup",

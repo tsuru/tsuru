@@ -6,6 +6,7 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -385,6 +386,37 @@ func (s *S) TestProvisionerEnsureJobFromSecretStorage(c *check.C) {
 	// the job of the caller keeps no value, so a save of it cannot leak one
 	require.Equal(s.t, "", j.Spec.Envs[0].Value)
 
+	// the storage fails: EnsureJob keeps the Secret in the cluster
+	s.mockService.Secret.GetErr = errors.New("vault is down")
+	require.NoError(s.t, s.p.EnsureJob(ctx, j))
+	waitCron()
+	kept, err := s.client.CoreV1().Secrets("default").Get(ctx, "tsuru-job-myjob", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.Equal(s.t, k8sSecret.Data, kept.Data)
+	// a private variable that the Secret lacks: EnsureJob is refused, and it
+	// does not change the CronJob
+	j.Spec.Envs = append(j.Spec.Envs, bindTypes.EnvVar{Name: "OTHER"})
+	j.Spec.Schedule = "0 0 * * *"
+	require.ErrorContains(s.t, s.p.EnsureJob(ctx, j), `the Secret "tsuru-job-myjob" has no value of the private variables OTHER`)
+	withoutKey, err := s.client.BatchV1().CronJobs("default").Get(ctx, "myjob-1cec0fa1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.Equal(s.t, "* * * * *", withoutKey.Spec.Schedule)
+	j.Spec.Envs = j.Spec.Envs[:1]
+	j.Spec.Schedule = "* * * * *"
+	// with no Secret in the cluster, EnsureJob fails, creates none, and
+	// does not change the CronJob
+	err = s.client.CoreV1().Secrets("default").Delete(ctx, "tsuru-job-myjob", metav1.DeleteOptions{})
+	require.NoError(s.t, err)
+	j.Spec.Schedule = "0 0 * * *"
+	require.ErrorContains(s.t, s.p.EnsureJob(ctx, j), `the cluster has no Secret "tsuru-job-myjob" to keep`)
+	_, err = s.client.CoreV1().Secrets("default").Get(ctx, "tsuru-job-myjob", metav1.GetOptions{})
+	require.True(s.t, k8sErrors.IsNotFound(err))
+	unchanged, err := s.client.BatchV1().CronJobs("default").Get(ctx, "myjob-1cec0fa1", metav1.GetOptions{})
+	require.NoError(s.t, err)
+	require.Equal(s.t, "* * * * *", unchanged.Spec.Schedule)
+	j.Spec.Schedule = "* * * * *"
+	s.mockService.Secret.GetErr = nil
+
 	// with disable-secrets the values go inline in the pod spec
 	s.clusterClient.CustomData[disableSecretsKey] = "true"
 	defer delete(s.clusterClient.CustomData, disableSecretsKey)
@@ -397,6 +429,9 @@ func (s *S) TestProvisionerEnsureJobFromSecretStorage(c *check.C) {
 		{Name: "PRIV", Value: "s3cret"},
 		{Name: "DB_PASS", Value: "one"},
 	}, cron.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Env)
+	// and no Secret keeps them, so EnsureJob fails when the storage fails
+	s.mockService.Secret.GetErr = errors.New("vault is down")
+	require.ErrorIs(s.t, s.p.EnsureJob(ctx, j), errDisabledSecretsUnresolved)
 }
 
 func (s *S) TestProvisionerUpdateCronJob(c *check.C) {

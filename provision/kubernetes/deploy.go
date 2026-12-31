@@ -595,6 +595,9 @@ func defineSelectorAndAffinity(ctx context.Context, a *appTypes.App, client *Clu
 	}).ToNodeByPoolSelector(), affinity, nil
 }
 
+// with disable-secrets, the values are in the pod spec, and no Secret keeps them
+var errDisabledSecretsUnresolved = errors.New("the secret storage is unavailable, and with disable-secrets the cluster has no copy of the private variables")
+
 type ensureAppSecretOptions struct {
 	writer     io.Writer
 	client     *ClusterClient
@@ -618,6 +621,10 @@ func ensureAppSecret(ctx context.Context, opts *ensureAppSecretOptions) (*apiv1.
 		oldSecret = nil
 	}
 	envs := appSecretEnvs(opts.app, opts.process, opts.version)
+	if opts.app.SecretStorage.IsUnresolved() {
+		// the app has no values, so the Secret in the cluster stays as it is
+		return oldSecret, requireKeptSecret(opts.secretName, oldSecret, envs)
+	}
 
 	labels := provision.SecretLabels(provision.SecretLabelsOpts{
 		App:    opts.app,
@@ -662,6 +669,28 @@ func ensureAppSecret(ctx context.Context, opts *ensureAppSecretOptions) (*apiv1.
 		}
 	}
 	return newSecret, errors.WithStack(err)
+}
+
+// requireKeptSecret checks the Secret that keeps the private values of an app
+// or a job while the secret storage is unavailable. kept is nil if the cluster
+// has no such Secret. The Secret must have a key for each name in want,
+// because a pod that refers to a missing key does not start. Only the names of
+// the keys are read, never the values.
+func requireKeptSecret(name string, kept *apiv1.Secret, want map[string][]byte) error {
+	if kept == nil {
+		return errors.Errorf("the secret storage is unavailable and the cluster has no Secret %q to keep, try again when the secret storage is available", name)
+	}
+	var missing []string
+	for key := range want {
+		if _, ok := kept.Data[key]; !ok {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	sort.Strings(missing)
+	return errors.Errorf("the secret storage is unavailable and the Secret %q has no value of the private variables %s, try again when the secret storage is available", name, strings.Join(missing, ", "))
 }
 
 func cleanupAppSecret(ctx context.Context, client *ClusterClient, a *appTypes.App, secretName string) error {
@@ -763,6 +792,9 @@ func createAppDeployment(ctx context.Context, opts *createAppDeploymentOptions) 
 	maxSurge := opts.client.maxSurge(opts.app.Pool)
 	maxUnavailable := opts.client.maxUnavailable(opts.app.Pool)
 	disableSecrets := opts.client.disableSecrets(opts.app.Pool)
+	if disableSecrets && opts.app.SecretStorage.IsUnresolved() {
+		return false, nil, nil, errDisabledSecretsUnresolved
+	}
 
 	dnsConfig := dnsConfigNdots(opts.client, opts.app)
 	nodeSelector, affinity, err := defineSelectorAndAffinity(ctx, opts.app, opts.client)
@@ -1055,6 +1087,10 @@ type serviceManager struct {
 }
 
 var _ servicecommon.ServiceManager = &serviceManager{}
+
+func (m *serviceManager) ResolveAppSecrets(ctx context.Context, a *appTypes.App) (*appTypes.App, error) {
+	return provision.ResolveAppSecretsWithFallback(ctx, a, m.writer)
+}
 
 func (m *serviceManager) CleanupServices(ctx context.Context, a *appTypes.App, deployedVersion int, preserveOldVersions bool) error {
 	depGroups, err := deploymentsDataForApp(ctx, m.client, a)

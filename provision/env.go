@@ -38,6 +38,14 @@ func WebProcessDefaultPort() string {
 // save of the original app. The other fields still point to the data of the
 // original app.
 func ResolveAppSecrets(ctx context.Context, app *appTypes.App) (*appTypes.App, error) {
+	result, err := resolveAppSecrets(ctx, app)
+	if valuesInDatabase(ctx, err, app.SecretStorage) {
+		return app, nil
+	}
+	return result, err
+}
+
+func resolveAppSecrets(ctx context.Context, app *appTypes.App) (*appTypes.App, error) {
 	fromStorage, err := privateValuesInStorage(servicemanager.Secret, app.SecretStorage)
 	if err != nil {
 		return nil, errors.Wrapf(err, "app %q", app.Name)
@@ -59,6 +67,25 @@ func ResolveAppSecrets(ctx context.Context, app *appTypes.App) (*appTypes.App, e
 
 // ResolveJobSecrets does for a job what ResolveAppSecrets does for an app.
 func ResolveJobSecrets(ctx context.Context, job *jobTypes.Job) (*jobTypes.Job, error) {
+	result, err := resolveJobSecrets(ctx, job)
+	if valuesInDatabase(ctx, err, job.SecretStorage) {
+		return job, nil
+	}
+	return result, err
+}
+
+// valuesInDatabase reports whether a failed Get of the storage can fall back
+// to the values in the database: they are still there when the marker is not
+// pruned. A canceled request is not a failure of the storage.
+func valuesInDatabase(ctx context.Context, err error, marker *secret.Marker) bool {
+	if !errors.As(err, new(storageGetError)) || ctx.Err() != nil || marker.Pruned {
+		return false
+	}
+	log.Errorf("[secret-storage] %s. Using the private variables in the database", err)
+	return true
+}
+
+func resolveJobSecrets(ctx context.Context, job *jobTypes.Job) (*jobTypes.Job, error) {
 	fromStorage, err := privateValuesInStorage(servicemanager.Secret, job.SecretStorage)
 	if err != nil {
 		return nil, errors.Wrapf(err, "job %q", job.Name)
@@ -68,7 +95,7 @@ func ResolveJobSecrets(ctx context.Context, job *jobTypes.Job) (*jobTypes.Job, e
 	}
 	values, err := servicemanager.Secret.Get(ctx, secretPath(secretKindJobs, job.Name))
 	if err != nil {
-		return nil, errors.Wrapf(err, "unable to read the private variables of job %q from the secret storage", job.Name)
+		return nil, newStorageGetError(err, secretKindJobs, job.Name)
 	}
 	jobWithSecrets := *job
 	jobWithSecrets.Spec.Envs = slices.Clone(job.Spec.Envs)
@@ -314,7 +341,7 @@ func deleteBindSecrets(ctx context.Context, kind secretKind, owner, serviceName,
 func envWithSecrets(ctx context.Context, appName string, appEnvs map[string]bindTypes.EnvVar) (map[string]bindTypes.EnvVar, error) {
 	values, err := servicemanager.Secret.Get(ctx, secretPath(secretKindApps, appName))
 	if err != nil {
-		return nil, errors.Wrapf(err, "unable to read the private variables of app %q from the secret storage", appName)
+		return nil, newStorageGetError(err, secretKindApps, appName)
 	}
 	envs := maps.Clone(appEnvs)
 	for name, e := range envs {
@@ -344,7 +371,7 @@ func serviceEnvsWithSecrets(ctx context.Context, kind secretKind, owner string, 
 		}
 		values, err := servicemanager.Secret.Get(ctx, path)
 		if err != nil {
-			return nil, errors.Wrapf(err, "unable to read the private variables of %s %q from the secret storage", kind.singular(), owner)
+			return nil, newStorageGetError(err, kind, owner)
 		}
 		valuesByPath[path] = values
 	}
@@ -362,6 +389,15 @@ func serviceEnvsWithSecrets(ctx context.Context, kind secretKind, owner string, 
 		e.Value = value
 	}
 	return envs, nil
+}
+
+// storageGetError is a failed Get of the read path, which starts the fallback.
+type storageGetError struct{ error }
+
+func (e storageGetError) Unwrap() error { return e.error }
+
+func newStorageGetError(err error, kind secretKind, owner string) error {
+	return storageGetError{errors.Wrapf(err, "unable to read the private variables of %s %q from the secret storage", kind.singular(), owner)}
 }
 
 func secretValue(kind secretKind, owner string, values secret.Values, name string) (string, error) {
